@@ -19,6 +19,7 @@
     "@crazycase/provably-fair": "workspace:*",
     "@crazycase/ui": "workspace:*",
     "@crazycase/game-case-opening": "workspace:*",
+    "@crazycase/game-crash": "workspace:*",
     "@crazycase/wallet": "workspace:*",
     "@clerk/nextjs": "^6.9.6",
     "zustand": "^5.0.2",

@@ -18,3 +18,4 @@ export {
 // Per-game outcome mappers are re-exported here so anyone can verify any round
 // in this single npm package, with the same code paths the server uses.
 export { caseRoll, type SkinPoolItem, type CaseConfig } from '@crazycase/game-case-opening';
+export { crashMultiplier, multiplierAt, elapsedAtMultiplier } from '@crazycase/game-crash';

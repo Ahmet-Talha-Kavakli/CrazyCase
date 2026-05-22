@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@crazycase/game-case-opening": "workspace:*",
+    "@crazycase/game-crash": "workspace:*",
     "@crazycase/provably-fair": "workspace:*"
   },
   "devDependencies": {

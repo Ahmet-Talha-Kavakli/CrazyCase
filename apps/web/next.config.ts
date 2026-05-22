@@ -7,6 +7,7 @@ const config: NextConfig = {
     '@crazycase/core',
     '@crazycase/db',
     '@crazycase/game-case-opening',
+    '@crazycase/game-crash',
     '@crazycase/i18n',
     '@crazycase/provably-fair',
     '@crazycase/ui',

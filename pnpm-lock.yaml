@@ -38,6 +38,9 @@ importers:
       '@crazycase/game-case-opening':
         specifier: workspace:*
         version: link:../../packages/games/case-opening
+      '@crazycase/game-crash':
+        specifier: workspace:*
+        version: link:../../packages/games/crash
       '@crazycase/i18n':
         specifier: workspace:*
         version: link:../../packages/i18n
@@ -607,6 +610,9 @@ importers:
       '@crazycase/game-case-opening':
         specifier: workspace:*
         version: link:../packages/games/case-opening
+      '@crazycase/game-crash':
+        specifier: workspace:*
+        version: link:../packages/games/crash
       '@crazycase/provably-fair':
         specifier: workspace:*
         version: link:../packages/provably-fair

@@ -14,7 +14,7 @@ export interface GameMeta {
 export const GAMES: readonly GameMeta[] = [
   { slug: 'case-opening',  name: 'Case Opening',     tagline: 'Klasik kasa açma',          category: 'core',         status: 'playable' },
   { slug: 'case-battles',  name: 'Case Battles',     tagline: '1v1 / 2v2 / 4-way',         category: 'battle',       status: 'soon' },
-  { slug: 'crash',         name: 'Crash',            tagline: 'Klasik multiplier',         category: 'crash',        status: 'soon' },
+  { slug: 'crash',         name: 'Crash',            tagline: 'Klasik multiplier',         category: 'crash',        status: 'playable' },
   { slug: 'crash-plus',    name: 'Rush',             tagline: 'Crash+ — 2/100 erken crash', category: 'crash',       status: 'soon', altName: 'Crash+' },
   { slug: 'crash-battle',  name: 'Crash Battle',     tagline: 'Multiplayer crash',         category: 'crash',        status: 'soon' },
   { slug: 'coinflip',      name: 'Coinflip',         tagline: '1v1 %50',                   category: 'battle',       status: 'soon' },
