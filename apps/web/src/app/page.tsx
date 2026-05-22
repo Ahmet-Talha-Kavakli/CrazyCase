@@ -9,13 +9,19 @@ import { Button } from '@/components/ui/button';
 import { CaseCard } from '@/components/case';
 import { GameCard } from '@/components/game';
 import { GAMES, PLAYABLE_GAMES } from '@/lib/games';
+import { RecentBigWins } from './recent-big-wins';
+import { LeaderboardPreview } from './leaderboard-preview';
 
 export default function HomePage() {
   return (
-    <Container width="wide" className="space-y-24 pb-20 pt-16">
+    <Container width="wide" className="space-y-20 pb-20 pt-12">
       <HeroSection />
+      <RecentBigWins />
       <FeaturedCases />
-      <GamesSection />
+      <div className="grid gap-8 lg:grid-cols-[1fr_400px]">
+        <GamesSection />
+        <LeaderboardPreview />
+      </div>
       <FeatureRow />
     </Container>
   );
