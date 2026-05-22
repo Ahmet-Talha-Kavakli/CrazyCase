@@ -13,6 +13,7 @@ const NAV_LINKS = [
   { href: '/', label: 'Ana sayfa' },
   { href: '/games/case-opening', label: 'Oyunlar', match: '/games' },
   { href: '/inventory', label: 'Envanter' },
+  { href: '/profile', label: 'Profil' },
   { href: '/provably-fair', label: 'Provably Fair' },
 ] as const;
 
