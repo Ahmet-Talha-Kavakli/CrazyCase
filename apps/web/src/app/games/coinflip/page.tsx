@@ -1,14 +1,11 @@
 import type { Metadata } from 'next';
-import { ComingSoonGame } from '@/components/game';
-import { GAMES } from '@/lib/games';
-
-const game = GAMES.find((g) => g.slug === 'coinflip')!;
+import { CoinflipRoom } from './coinflip-room';
 
 export const metadata: Metadata = {
-  title: game.name,
-  description: `${game.tagline} — yakında`,
+  title: 'Coinflip',
+  description: '1v1 yazı tura. T mi, CT mi? Coinflip oluştur ya da rakibe katıl. Provably Fair.',
 };
 
-export default function Page() {
-  return <ComingSoonGame game={game} />;
+export default function CoinflipPage() {
+  return <CoinflipRoom />;
 }

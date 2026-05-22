@@ -16,7 +16,10 @@
   },
   "dependencies": {
     "@crazycase/game-case-opening": "workspace:*",
+    "@crazycase/game-coinflip": "workspace:*",
     "@crazycase/game-crash": "workspace:*",
+    "@crazycase/game-mines": "workspace:*",
+    "@crazycase/game-roulette": "workspace:*",
     "@crazycase/provably-fair": "workspace:*"
   },
   "devDependencies": {

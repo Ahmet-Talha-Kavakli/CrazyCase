@@ -1,3 +1,5 @@
-// roulette game engine. Implements GameEngine<TInput, TResult> from @crazycase/core.
-// PF mapper goes here — same function is exported to the verifier for client-side verification.
+export type { RouletteColor, RouletteBet, RouletteInput, RouletteResult } from './types';
+export { PAYOUT_MULTIPLIER } from './types';
+export { rouletteRoll, colorAtSlot, WHEEL_ORDER, WHEEL_SIZE } from './mapper';
+export { RouletteEngine, type RouletteEngineConfig } from './engine';
 export const gameType = 'roulette';

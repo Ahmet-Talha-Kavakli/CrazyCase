@@ -1,14 +1,11 @@
 import type { Metadata } from 'next';
-import { ComingSoonGame } from '@/components/game';
-import { GAMES } from '@/lib/games';
-
-const game = GAMES.find((g) => g.slug === 'roulette')!;
+import { RouletteRoom } from './roulette-room';
 
 export const metadata: Metadata = {
-  title: game.name,
-  description: `${game.tagline} — yakında`,
+  title: 'Roulette',
+  description: 'Red 2× · Green 14× · Black 2×. CS:GO klasik. Provably Fair.',
 };
 
-export default function Page() {
-  return <ComingSoonGame game={game} />;
+export default function RoulettePage() {
+  return <RouletteRoom />;
 }

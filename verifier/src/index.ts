@@ -19,3 +19,11 @@ export {
 // in this single npm package, with the same code paths the server uses.
 export { caseRoll, type SkinPoolItem, type CaseConfig } from '@crazycase/game-case-opening';
 export { crashMultiplier, multiplierAt, elapsedAtMultiplier } from '@crazycase/game-crash';
+export {
+  rouletteRoll,
+  colorAtSlot,
+  WHEEL_ORDER,
+  type RouletteColor,
+} from '@crazycase/game-roulette';
+export { minesLayout, minesMultiplier } from '@crazycase/game-mines';
+export { coinflipResult, type CoinflipSide } from '@crazycase/game-coinflip';
