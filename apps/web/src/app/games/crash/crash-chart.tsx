@@ -43,8 +43,14 @@ function planePosition(elapsed: number, mult: number): { x: number; y: number } 
 }
 
 function cameraOrigin(plane: { x: number; y: number }): { x: number; y: number } {
+  // X: scroll only after the plane passes CAMERA_X_TARGET so the round visibly
+  // starts on the left of the chart and the plane appears to move forward.
   const cameraX = Math.max(0, plane.x - PLOT_W * CAMERA_X_TARGET);
-  const cameraY = Math.min(0, plane.y - PLOT_H * (1 - CAMERA_Y_TARGET));
+  // Y: plane.y is negative (negated log). Camera origin sits BELOW the plane by
+  // PLOT_H * (1 - CAMERA_Y_TARGET) screen pixels so the plane lands at the
+  // configured visual fraction from the top. Clamped to <= 0 so the t=0 base of
+  // the curve stays on the bottom edge until the plane needs to scroll past it.
+  const cameraY = Math.min(0, plane.y + PLOT_H * (1 - CAMERA_Y_TARGET));
   return { x: cameraX, y: cameraY };
 }
 
@@ -55,10 +61,12 @@ function logicalToScreen(p: { x: number; y: number }, cam: { x: number; y: numbe
   };
 }
 
-function multiplierGuides(planeY: number): number[] {
-  const minLog = -planeY / PX_PER_LOG_E - PLOT_H / PX_PER_LOG_E;
-  const maxLog = -planeY / PX_PER_LOG_E + (PLOT_H / PX_PER_LOG_E) * 0.2;
-  const candidates = [1.25, 1.5, 2, 3, 5, 7, 10, 15, 25, 50, 100, 250, 1000];
+function multiplierGuides(camY: number): number[] {
+  // Logical-y at the bottom of the plot is camY; at the top it is camY - PLOT_H.
+  // Multiplier = exp(-y / PX_PER_LOG_E), so visible log range derived from camY.
+  const minLog = -camY / PX_PER_LOG_E;
+  const maxLog = (PLOT_H - camY) / PX_PER_LOG_E;
+  const candidates = [1.1, 1.25, 1.5, 2, 3, 5, 7, 10, 15, 25, 50, 100, 250, 1000];
   return candidates.filter((m) => {
     const ln = Math.log(m);
     return ln >= minLog && ln <= maxLog;
@@ -95,7 +103,7 @@ export function CrashChart({ elapsedSec, multiplier, phase, crashPoint, autoCash
       xTicks.push({ sx: screen.sx, label: `${t}s` });
     }
 
-    const guides = multiplierGuides(plane.y).map((m) => {
+    const guides = multiplierGuides(cam.y).map((m) => {
       const screen = logicalToScreen({ x: 0, y: -Math.log(m) * PX_PER_LOG_E }, cam);
       return { m, sy: screen.sy };
     });
