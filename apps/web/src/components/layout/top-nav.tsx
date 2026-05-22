@@ -12,6 +12,8 @@ import { cn } from '@crazycase/ui/lib/cn';
 const NAV_LINKS = [
   { href: '/', label: 'Ana sayfa' },
   { href: '/games/case-opening', label: 'Oyunlar', match: '/games' },
+  { href: '/battle-pass', label: 'Battle Pass' },
+  { href: '/quests', label: 'Görevler' },
   { href: '/leaderboards', label: 'Liderlik' },
   { href: '/rewards', label: 'Ödüller' },
   { href: '/vip', label: 'VIP' },
