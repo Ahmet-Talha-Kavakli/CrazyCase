@@ -1,4 +1,4 @@
-import { BaseGameRoom } from './base.js';
+import { BaseGameRoom } from './base';
 
 /**
  * JackpotRound — game-specific Durable Object.

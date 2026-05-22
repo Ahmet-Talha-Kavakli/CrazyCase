@@ -15,6 +15,7 @@
     "clean": "rm -rf .turbo dist *.tsbuildinfo"
   },
   "dependencies": {
+    "@crazycase/game-case-opening": "workspace:*",
     "@crazycase/provably-fair": "workspace:*"
   },
   "devDependencies": {

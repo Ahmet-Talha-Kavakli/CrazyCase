@@ -1,4 +1,4 @@
-import { computeHMAC, hashServerSeed } from './primitives.js';
+import { computeHMAC, hashServerSeed } from './primitives';
 
 export interface VerificationInput {
   serverSeed: string;

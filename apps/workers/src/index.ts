@@ -1,7 +1,7 @@
-import { CrashRound } from './durable-objects/crash-round.js';
-import { JackpotRound } from './durable-objects/jackpot-round.js';
-import { CoinflipMatch } from './durable-objects/coinflip-match.js';
-import { CaseBattleRoom } from './durable-objects/case-battle-room.js';
+import { CrashRound } from './durable-objects/crash-round';
+import { JackpotRound } from './durable-objects/jackpot-round';
+import { CoinflipMatch } from './durable-objects/coinflip-match';
+import { CaseBattleRoom } from './durable-objects/case-battle-room';
 
 export { CrashRound, JackpotRound, CoinflipMatch, CaseBattleRoom };
 

@@ -2,13 +2,11 @@ import type { NextConfig } from 'next';
 
 const config: NextConfig = {
   reactStrictMode: true,
-  experimental: {
-    typedRoutes: true,
-  },
   transpilePackages: [
     '@crazycase/auth',
     '@crazycase/core',
     '@crazycase/db',
+    '@crazycase/game-case-opening',
     '@crazycase/i18n',
     '@crazycase/provably-fair',
     '@crazycase/ui',

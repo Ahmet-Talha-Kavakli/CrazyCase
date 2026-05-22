@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { bytesToFloat, bytesToInt, computeHMAC, createServerSeed, hashServerSeed } from './primitives.js';
-import { verifyRound } from './verify.js';
+import { bytesToFloat, bytesToInt, computeHMAC, createServerSeed, hashServerSeed } from './primitives';
+import { verifyRound } from './verify';
 
 describe('createServerSeed', () => {
   it('produces a 64-char hex string (32 bytes)', async () => {

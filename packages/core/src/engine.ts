@@ -1,4 +1,4 @@
-import type { Outcome, Player, RoundContext, ValidationResult, CC } from './types.js';
+import type { Outcome, Player, RoundContext, ValidationResult, CC } from './types';
 
 /**
  * Every game in the platform implements this interface.
@@ -11,5 +11,5 @@ export interface GameEngine<TInput = unknown, TResult = unknown> {
 
   validateBet(player: Player, wager: CC, input: TInput): ValidationResult;
 
-  computeOutcome(ctx: RoundContext<TInput>): Outcome<TResult>;
+  computeOutcome(ctx: RoundContext<TInput>): Promise<Outcome<TResult>>;
 }

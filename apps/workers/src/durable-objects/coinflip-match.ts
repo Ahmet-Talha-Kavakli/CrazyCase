@@ -1,4 +1,4 @@
-import { BaseGameRoom } from './base.js';
+import { BaseGameRoom } from './base';
 
 /**
  * CoinflipMatch — game-specific Durable Object.

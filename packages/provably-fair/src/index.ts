@@ -1,2 +1,2 @@
-export * from './primitives.js';
-export * from './verify.js';
+export * from './primitives';
+export * from './verify';
