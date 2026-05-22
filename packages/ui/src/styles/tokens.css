@@ -1,0 +1,161 @@
+/**
+ * CrazyCase design tokens — Apple HIG-derived.
+ *
+ * Color palette is built around Apple's system colors. Primary accent is
+ * Apple system blue (#0A84FF). Spacing follows Apple's 4pt grid. Radius scale
+ * matches Apple component radii (8/12/16/22). Typography uses Sora.
+ *
+ * Tailwind v4 @theme syntax — these become utility classes automatically.
+ */
+
+@theme {
+  /* Color: brand */
+  --color-accent: #0a84ff;
+  --color-accent-hover: #409cff;
+  --color-accent-pressed: #0070e0;
+
+  /* Color: system (Apple Light) */
+  --color-system-red: #ff3b30;
+  --color-system-orange: #ff9500;
+  --color-system-yellow: #ffcc00;
+  --color-system-green: #34c759;
+  --color-system-mint: #00c7be;
+  --color-system-teal: #30b0c7;
+  --color-system-cyan: #32ade6;
+  --color-system-blue: #007aff;
+  --color-system-indigo: #5856d6;
+  --color-system-purple: #af52de;
+  --color-system-pink: #ff2d55;
+
+  /* Color: neutral grays (Apple Light) */
+  --color-gray-1: #8e8e93;
+  --color-gray-2: #aeaeb2;
+  --color-gray-3: #c7c7cc;
+  --color-gray-4: #d1d1d6;
+  --color-gray-5: #e5e5ea;
+  --color-gray-6: #f2f2f7;
+
+  /* Color: surface */
+  --color-surface-primary: #ffffff;
+  --color-surface-secondary: #f2f2f7;
+  --color-surface-tertiary: #ffffff;
+  --color-surface-elevated: rgba(255, 255, 255, 0.8);
+
+  /* Color: label */
+  --color-label-primary: rgba(0, 0, 0, 0.85);
+  --color-label-secondary: rgba(60, 60, 67, 0.6);
+  --color-label-tertiary: rgba(60, 60, 67, 0.3);
+  --color-label-quaternary: rgba(60, 60, 67, 0.18);
+
+  /* Color: separator */
+  --color-separator-opaque: #c6c6c8;
+  --color-separator: rgba(60, 60, 67, 0.36);
+
+  /* Radius (Apple component radii) */
+  --radius-xs: 4px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 22px;
+  --radius-full: 9999px;
+
+  /* Spacing — 4pt grid */
+  --spacing-0: 0;
+  --spacing-1: 4px;
+  --spacing-2: 8px;
+  --spacing-3: 12px;
+  --spacing-4: 16px;
+  --spacing-5: 20px;
+  --spacing-6: 24px;
+  --spacing-8: 32px;
+  --spacing-10: 40px;
+  --spacing-12: 48px;
+  --spacing-16: 64px;
+
+  /* Typography */
+  --font-sans: 'Sora', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+
+  /* Apple typography scale */
+  --text-display: 56px;
+  --text-display--line-height: 64px;
+  --text-display--font-weight: 700;
+
+  --text-title-1: 34px;
+  --text-title-1--line-height: 40px;
+  --text-title-1--font-weight: 700;
+
+  --text-title-2: 28px;
+  --text-title-2--line-height: 34px;
+  --text-title-2--font-weight: 600;
+
+  --text-title-3: 22px;
+  --text-title-3--line-height: 28px;
+  --text-title-3--font-weight: 600;
+
+  --text-headline: 17px;
+  --text-headline--line-height: 22px;
+  --text-headline--font-weight: 600;
+
+  --text-body: 17px;
+  --text-body--line-height: 22px;
+  --text-body--font-weight: 400;
+
+  --text-callout: 16px;
+  --text-callout--line-height: 21px;
+
+  --text-subhead: 15px;
+  --text-subhead--line-height: 20px;
+
+  --text-footnote: 13px;
+  --text-footnote--line-height: 18px;
+
+  --text-caption: 12px;
+  --text-caption--line-height: 16px;
+
+  /* Shadow / elevation (Apple-like) */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04), 0 1px 3px rgba(0, 0, 0, 0.06);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.08), 0 2px 4px rgba(0, 0, 0, 0.04);
+  --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.12), 0 4px 8px rgba(0, 0, 0, 0.06);
+  --shadow-xl: 0 24px 64px rgba(0, 0, 0, 0.16), 0 8px 16px rgba(0, 0, 0, 0.08);
+
+  /* Motion (Apple spring approximations) */
+  --ease-apple: cubic-bezier(0.4, 0, 0.2, 1);
+  --duration-fast: 150ms;
+  --duration-base: 250ms;
+  --duration-slow: 400ms;
+}
+
+/* Dark mode (Apple Dark) */
+@media (prefers-color-scheme: dark) {
+  @theme {
+    --color-accent: #0a84ff;
+    --color-accent-hover: #409cff;
+    --color-accent-pressed: #0070e0;
+
+    --color-gray-1: #8e8e93;
+    --color-gray-2: #636366;
+    --color-gray-3: #48484a;
+    --color-gray-4: #3a3a3c;
+    --color-gray-5: #2c2c2e;
+    --color-gray-6: #1c1c1e;
+
+    --color-surface-primary: #000000;
+    --color-surface-secondary: #1c1c1e;
+    --color-surface-tertiary: #2c2c2e;
+    --color-surface-elevated: rgba(28, 28, 30, 0.8);
+
+    --color-label-primary: rgba(255, 255, 255, 0.95);
+    --color-label-secondary: rgba(235, 235, 245, 0.6);
+    --color-label-tertiary: rgba(235, 235, 245, 0.3);
+    --color-label-quaternary: rgba(235, 235, 245, 0.18);
+
+    --color-separator-opaque: #38383a;
+    --color-separator: rgba(84, 84, 88, 0.65);
+
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4), 0 1px 3px rgba(0, 0, 0, 0.3);
+    --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.5), 0 2px 4px rgba(0, 0, 0, 0.3);
+    --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.6), 0 4px 8px rgba(0, 0, 0, 0.4);
+    --shadow-xl: 0 24px 64px rgba(0, 0, 0, 0.7), 0 8px 16px rgba(0, 0, 0, 0.5);
+  }
+}

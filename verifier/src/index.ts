@@ -1,0 +1,21 @@
+/**
+ * @crazycase/verifier — Open-source Provably Fair verifier.
+ *
+ * Re-exports the same primitives the CrazyCase backend uses to compute round
+ * outcomes. Every game's outcome mapper is exported alongside, so anyone can
+ * reproduce any round result entirely client-side.
+ */
+export {
+  computeHMAC,
+  hashServerSeed,
+  bytesToInt,
+  bytesToFloat,
+  verifyRound,
+  type VerificationInput,
+  type VerificationResult,
+} from '@crazycase/provably-fair';
+
+// Per-game outcome mappers are re-exported here as games are implemented:
+// export { caseRoll } from '@crazycase/game-case-opening';
+// export { crashMultiplier } from '@crazycase/game-crash';
+// ...

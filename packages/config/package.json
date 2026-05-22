@@ -1,0 +1,19 @@
+{
+  "name": "@crazycase/config",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "files": [
+    "tsconfig.*.json",
+    "eslint.config.mjs"
+  ],
+  "exports": {
+    "./tsconfig.base.json": "./tsconfig.base.json",
+    "./tsconfig.next.json": "./tsconfig.next.json",
+    "./tsconfig.worker.json": "./tsconfig.worker.json",
+    "./eslint": "./eslint.config.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2"
+  }
+}

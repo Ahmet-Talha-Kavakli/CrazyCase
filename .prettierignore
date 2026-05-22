@@ -1,0 +1,10 @@
+node_modules
+.next
+.turbo
+.wrangler
+dist
+build
+out
+coverage
+pnpm-lock.yaml
+*.md
