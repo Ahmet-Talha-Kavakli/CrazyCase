@@ -30,11 +30,16 @@ const PLOT_W = VIEW_W - PAD_LEFT - PAD_RIGHT;
 const PLOT_H = VIEW_H - PAD_TOP - PAD_BOTTOM;
 const CURVE_SAMPLES = 96;
 
-// Camera target — the plane sits at this fraction of the visible plot. The
-// viewport scrolls past these thresholds so the plane keeps "flying" instead of
-// freezing at the right edge.
+// Camera targets — plane stays at these fractions of the visible plot. The
+// viewport scrolls past these thresholds so the plane keeps "flying" instead
+// of freezing at the right edge.
 const CAMERA_X_TARGET = 0.55;
 const CAMERA_Y_TARGET = 0.42;
+
+// Exhaust trail: TRAIL_COUNT particles spaced TRAIL_STEP seconds behind the
+// plane along the curve, each shrinking and fading toward the back.
+const TRAIL_COUNT = 10;
+const TRAIL_STEP = 0.13;
 
 function planePosition(elapsed: number, mult: number): { x: number; y: number } {
   const x = elapsed * PX_PER_SECOND;
@@ -43,13 +48,7 @@ function planePosition(elapsed: number, mult: number): { x: number; y: number } 
 }
 
 function cameraOrigin(plane: { x: number; y: number }): { x: number; y: number } {
-  // X: scroll only after the plane passes CAMERA_X_TARGET so the round visibly
-  // starts on the left of the chart and the plane appears to move forward.
   const cameraX = Math.max(0, plane.x - PLOT_W * CAMERA_X_TARGET);
-  // Y: plane.y is negative (negated log). Camera origin sits BELOW the plane by
-  // PLOT_H * (1 - CAMERA_Y_TARGET) screen pixels so the plane lands at the
-  // configured visual fraction from the top. Clamped to <= 0 so the t=0 base of
-  // the curve stays on the bottom edge until the plane needs to scroll past it.
   const cameraY = Math.min(0, plane.y + PLOT_H * (1 - CAMERA_Y_TARGET));
   return { x: cameraX, y: cameraY };
 }
@@ -62,8 +61,6 @@ function logicalToScreen(p: { x: number; y: number }, cam: { x: number; y: numbe
 }
 
 function multiplierGuides(camY: number): number[] {
-  // Logical-y at the bottom of the plot is camY; at the top it is camY - PLOT_H.
-  // Multiplier = exp(-y / PX_PER_LOG_E), so visible log range derived from camY.
   const minLog = -camY / PX_PER_LOG_E;
   const maxLog = (PLOT_H - camY) / PX_PER_LOG_E;
   const candidates = [1.1, 1.25, 1.5, 2, 3, 5, 7, 10, 15, 25, 50, 100, 250, 1000];
@@ -92,6 +89,19 @@ export function CrashChart({ elapsedSec, multiplier, phase, crashPoint, autoCash
       const a = points[points.length - 2]!;
       const b = points[points.length - 1]!;
       rotation = (Math.atan2(b.sy - a.sy, b.sx - a.sx) * 180) / Math.PI;
+    }
+
+    // Exhaust particles trailing behind the plane.
+    const trail: Array<{ sx: number; sy: number; r: number; opacity: number }> = [];
+    for (let i = 1; i <= TRAIL_COUNT; i++) {
+      const t = Math.max(0, elapsedSec - i * TRAIL_STEP);
+      if (elapsedSec - t < 0.01) continue;
+      const m = multiplierAt(t);
+      const screen = logicalToScreen(planePosition(t, m), cam);
+      const ratio = i / TRAIL_COUNT;
+      const r = Math.max(2.5, 11 * (1 - ratio));
+      const opacity = Math.max(0, 0.55 * (1 - ratio));
+      trail.push({ sx: screen.sx, sy: screen.sy, r, opacity });
     }
 
     const tickStartSec = Math.floor(cam.x / PX_PER_SECOND / 2) * 2;
@@ -126,7 +136,7 @@ export function CrashChart({ elapsedSec, multiplier, phase, crashPoint, autoCash
         ? logicalToScreen({ x: 0, y: -Math.log(autoCashout) * PX_PER_LOG_E }, cam).sy
         : null;
 
-    return { path, fill, planeScreen, rotation, xTicks, guides, autoCashoutSy };
+    return { path, fill, planeScreen, rotation, trail, xTicks, guides, autoCashoutSy };
   }, [elapsedSec, multiplier, autoCashout]);
 
   const strokeColor =
@@ -152,15 +162,22 @@ export function CrashChart({ elapsedSec, multiplier, phase, crashPoint, autoCash
           <stop offset="100%" stopColor={strokeColor} stopOpacity="0" />
         </linearGradient>
         <linearGradient id="crashSkyGradient" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="var(--color-accent)" stopOpacity="0.08" />
+          <stop offset="0%" stopColor="var(--color-accent)" stopOpacity="0.1" />
           <stop offset="100%" stopColor="var(--color-accent)" stopOpacity="0" />
         </linearGradient>
+        <radialGradient id="crashTrailGradient" cx="0.5" cy="0.5" r="0.5">
+          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.85" />
+          <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+        </radialGradient>
         <filter id="crashGlow" x="-50%" y="-50%" width="200%" height="200%">
           <feGaussianBlur stdDeviation="6" result="blur" />
           <feMerge>
             <feMergeNode in="blur" />
             <feMergeNode in="SourceGraphic" />
           </feMerge>
+        </filter>
+        <filter id="trailBlur" x="-50%" y="-50%" width="200%" height="200%">
+          <feGaussianBlur stdDeviation="2" />
         </filter>
         <filter id="planeShadow" x="-50%" y="-50%" width="200%" height="200%">
           <feGaussianBlur stdDeviation="3" result="blur" />
@@ -240,9 +257,25 @@ export function CrashChart({ elapsedSec, multiplier, phase, crashPoint, autoCash
           </>
         )}
 
+        {phase === 'running' && view.trail.length > 0 && (
+          <g filter="url(#trailBlur)">
+            {view.trail.map((t, i) => (
+              <circle
+                key={`trail-${i}`}
+                cx={t.sx}
+                cy={t.sy}
+                r={t.r}
+                fill="url(#crashTrailGradient)"
+                opacity={t.opacity}
+              />
+            ))}
+          </g>
+        )}
+
         {showPlane && (
           <g
             transform={`translate(${view.planeScreen.sx} ${view.planeScreen.sy}) rotate(${view.rotation})`}
+            style={{ animation: 'crash-plane-bob 1.2s ease-in-out infinite' }}
           >
             <Plane color={strokeColor} />
           </g>
@@ -250,9 +283,12 @@ export function CrashChart({ elapsedSec, multiplier, phase, crashPoint, autoCash
 
         {showBust && (
           <g transform={`translate(${view.planeScreen.sx} ${view.planeScreen.sy})`}>
-            <circle r="26" fill="var(--color-system-red)" opacity="0.18" />
-            <circle r="14" fill="var(--color-system-red)" opacity="0.4" />
-            <circle r="6" fill="var(--color-system-red)" />
+            <circle r="36" fill="var(--color-system-red)" opacity="0.12">
+              <animate attributeName="r" from="14" to="52" dur="0.6s" fill="freeze" />
+              <animate attributeName="opacity" from="0.35" to="0" dur="0.6s" fill="freeze" />
+            </circle>
+            <circle r="22" fill="var(--color-system-red)" opacity="0.32" />
+            <circle r="8" fill="var(--color-system-red)" />
           </g>
         )}
       </g>

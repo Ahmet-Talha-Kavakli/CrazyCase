@@ -5,15 +5,20 @@ import { cn } from '@crazycase/ui/lib/cn';
 
 export interface HistoryStripItem {
   roundId: string;
+  roundNumber: number;
   multiplier: number;
   busted: boolean;
+  revealedServerSeed?: string;
+  serverSeedHash?: string;
+  nonce?: number;
 }
 
 interface Props {
   rounds: HistoryStripItem[];
+  onSelect?: (item: HistoryStripItem) => void;
 }
 
-export function HistoryStrip({ rounds }: Props) {
+export function HistoryStrip({ rounds, onSelect }: Props) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -23,7 +28,7 @@ export function HistoryStrip({ rounds }: Props) {
 
   if (rounds.length === 0) {
     return (
-      <div className="flex h-9 items-center px-2 text-[11px] uppercase tracking-wider text-[color:var(--color-label-tertiary)]">
+      <div className="flex h-10 items-center px-2 text-[11px] uppercase tracking-wider text-[color:var(--color-label-tertiary)]">
         Henüz round yok
       </div>
     );
@@ -32,32 +37,51 @@ export function HistoryStrip({ rounds }: Props) {
   return (
     <div
       ref={scrollRef}
-      className="scrollbar-thin flex h-9 items-center gap-1.5 overflow-x-auto"
+      className="flex h-10 items-center gap-1.5 overflow-x-auto"
       style={{ scrollbarWidth: 'none' }}
     >
       {rounds.map((round) => (
-        <Pill key={round.roundId} multiplier={round.multiplier} busted={round.busted} />
+        <Pill
+          key={round.roundId}
+          multiplier={round.multiplier}
+          busted={round.busted}
+          onClick={onSelect !== undefined ? () => onSelect(round) : undefined}
+        />
       ))}
     </div>
   );
 }
 
-function Pill({ multiplier, busted }: { multiplier: number; busted: boolean }) {
+function Pill({
+  multiplier,
+  busted,
+  onClick,
+}: {
+  multiplier: number;
+  busted: boolean;
+  onClick?: () => void;
+}) {
   const tier = multiplierTier(multiplier);
+  const interactive = onClick !== undefined;
   return (
-    <div
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={!interactive}
       className={cn(
-        'flex h-8 shrink-0 items-center rounded-[--radius-sm] px-2.5 text-[12px] font-semibold tabular-nums',
-        busted ? 'opacity-90' : 'opacity-100',
+        'group flex h-8 shrink-0 items-center rounded-[--radius-sm] px-2.5 text-[12px] font-semibold tabular-nums transition',
+        busted ? 'opacity-95' : 'opacity-100',
+        interactive ? 'cursor-pointer hover:scale-[1.05]' : 'cursor-default',
       )}
       style={{
         backgroundColor: `${tier.color}1f`,
         color: tier.color,
         boxShadow: `inset 0 0 0 1px ${tier.color}33`,
       }}
+      title={interactive ? 'Round detayını aç' : undefined}
     >
       {multiplier.toFixed(2)}×
-    </div>
+    </button>
   );
 }
 

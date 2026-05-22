@@ -1,9 +1,10 @@
 'use client';
 
-import { Users } from 'lucide-react';
+import { Coins, Users } from 'lucide-react';
 import { Card } from '@/components/ui/card';
 import { Heading, Text } from '@/components/ui/typography';
 import { Badge } from '@/components/ui/badge';
+import { Avatar } from '@/components/ui/avatar';
 import { cn } from '@crazycase/ui/lib/cn';
 import { formatCC } from '@/lib/format';
 
@@ -19,11 +20,11 @@ export interface LiveBettor {
 interface Props {
   bettors: LiveBettor[];
   myPlayerId: string | null;
+  className?: string;
 }
 
-export function LiveBettorsPanel({ bettors, myPlayerId }: Props) {
+export function LiveBettorsPanel({ bettors, myPlayerId, className }: Props) {
   const sorted = [...bettors].sort((a, b) => {
-    // Highest payout first when both cashed, else by bet size desc.
     if (a.cashedOutAt !== null && b.cashedOutAt !== null) {
       return BigInt(b.payoutCC) > BigInt(a.payoutCC) ? 1 : -1;
     }
@@ -33,9 +34,10 @@ export function LiveBettorsPanel({ bettors, myPlayerId }: Props) {
   });
 
   const totalCC = bettors.reduce((sum, b) => sum + BigInt(b.betCC), 0n);
+  const cashedCount = bettors.filter((b) => b.cashedOutAt !== null).length;
 
   return (
-    <Card variant="solid" padding="none" radius="lg" className="flex h-full flex-col">
+    <Card variant="solid" padding="none" radius="lg" className={cn('flex flex-col overflow-hidden', className)}>
       <div className="flex items-center justify-between gap-2 border-b border-[color:var(--color-separator)] px-4 py-3">
         <div className="flex items-center gap-2">
           <Users className="h-4 w-4 text-[color:var(--color-label-secondary)]" aria-hidden />
@@ -43,27 +45,39 @@ export function LiveBettorsPanel({ bettors, myPlayerId }: Props) {
             Bahis yapanlar
           </Heading>
         </div>
-        <Badge size="sm" tone="neutral" className="tabular-nums">
-          {bettors.length}
-        </Badge>
+        <div className="flex items-center gap-1.5">
+          {cashedCount > 0 && (
+            <Badge size="xs" tone="accent" className="tabular-nums">
+              {cashedCount} çekildi
+            </Badge>
+          )}
+          <Badge size="xs" tone="neutral" className="tabular-nums">
+            {bettors.length}
+          </Badge>
+        </div>
       </div>
 
-      <div className="flex items-center justify-between gap-2 border-b border-[color:var(--color-separator)] px-4 py-2 text-[12px]">
-        <Text variant="caption" as="span" className="uppercase tracking-wider">
-          Toplam pot
-        </Text>
-        <span className="font-semibold tabular-nums text-[color:var(--color-label-primary)]">
+      <div className="flex items-center justify-between gap-2 border-b border-[color:var(--color-separator)] bg-[color:var(--color-surface-tertiary)]/50 px-4 py-2">
+        <div className="flex items-center gap-1.5">
+          <Coins className="h-3.5 w-3.5 text-[color:var(--color-accent)]" aria-hidden />
+          <Text variant="caption" as="span" className="uppercase tracking-wider">
+            Toplam pot
+          </Text>
+        </div>
+        <span className="text-[14px] font-semibold tabular-nums text-[color:var(--color-label-primary)]">
           {formatCC(totalCC)} CC
         </span>
       </div>
 
-      <ul className="flex-1 overflow-y-auto">
+      <ul className="flex-1 overflow-y-auto" style={{ scrollbarWidth: 'thin' }}>
         {sorted.length === 0 ? (
-          <li className="px-4 py-8 text-center">
-            <Text variant="footnote">Henüz bahis yok. Bahis penceresi açılınca buraya gelecek.</Text>
+          <li className="flex h-full min-h-[180px] items-center justify-center px-4 py-6 text-center">
+            <Text variant="footnote">Bekleyen bahis yok. Bahis penceresi açılınca buraya gelecek.</Text>
           </li>
         ) : (
-          sorted.map((bettor) => <BettorRow key={bettor.playerId} bettor={bettor} isMe={bettor.playerId === myPlayerId} />)
+          sorted.map((bettor) => (
+            <BettorRow key={bettor.playerId} bettor={bettor} isMe={bettor.playerId === myPlayerId} />
+          ))
         )}
       </ul>
     </Card>
@@ -79,10 +93,17 @@ function BettorRow({ bettor, isMe }: { bettor: LiveBettor; isMe: boolean }) {
   return (
     <li
       className={cn(
-        'flex items-center justify-between gap-3 border-b border-[color:var(--color-separator)] px-4 py-2.5',
+        'flex items-center gap-3 border-b border-[color:var(--color-separator)] px-3 py-2.5 transition-colors',
+        cashed && 'bg-[color:var(--color-system-green)]/5',
         isMe && 'bg-[color:var(--color-accent)]/8',
       )}
     >
+      <Avatar
+        seed={bettor.playerId}
+        name={bettor.username}
+        size={32}
+        ring={cashed ? 'success' : isMe ? 'accent' : 'none'}
+      />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5">
           <Text
@@ -110,7 +131,7 @@ function BettorRow({ bettor, isMe }: { bettor: LiveBettor; isMe: boolean }) {
           )}
         </Text>
       </div>
-      <div className="text-right">
+      <div className="shrink-0 text-right">
         {cashed ? (
           <>
             <div className="text-[13px] font-semibold tabular-nums text-[color:var(--color-system-green)]">
@@ -121,9 +142,9 @@ function BettorRow({ bettor, isMe }: { bettor: LiveBettor; isMe: boolean }) {
             </div>
           </>
         ) : (
-          <Badge size="xs" tone="neutral">
-            Aktif
-          </Badge>
+          <div className="flex h-2 w-2 items-center justify-center">
+            <div className="h-1.5 w-1.5 animate-pulse rounded-full bg-[color:var(--color-accent)]" />
+          </div>
         )}
       </div>
     </li>
