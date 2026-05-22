@@ -1,14 +1,11 @@
 import type { Metadata } from 'next';
-import { ComingSoonGame } from '@/components/game';
-import { GAMES } from '@/lib/games';
-
-const game = GAMES.find((g) => g.slug === 'lava')!;
+import { LavaRoom } from './lava-room';
 
 export const metadata: Metadata = {
-  title: game.name,
-  description: `${game.tagline} — yakında`,
+  title: 'Lava · Çılgın Patates',
+  description: 'Patatesi tut, ısındıkça çarpan büyür. Patlamadan bırak. Provably Fair.',
 };
 
-export default function Page() {
-  return <ComingSoonGame game={game} />;
+export default function LavaPage() {
+  return <LavaRoom />;
 }

@@ -1,3 +1,10 @@
-// crash-plus game engine. Implements GameEngine<TInput, TResult> from @crazycase/core.
-// PF mapper goes here — same function is exported to the verifier for client-side verification.
+export type { CrashPlusInput, CrashPlusResult } from './types';
+export {
+  crashPlusPoint,
+  crashPlusMultiplier,
+  multiplierAt,
+  elapsedAtMultiplier,
+  type CrashPlusPoint,
+} from './mapper';
+export { CrashPlusEngine, type CrashPlusEngineConfig } from './engine';
 export const gameType = 'crash-plus';

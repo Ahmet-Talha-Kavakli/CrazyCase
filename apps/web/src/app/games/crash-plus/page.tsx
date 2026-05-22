@@ -1,14 +1,12 @@
 import type { Metadata } from 'next';
-import { ComingSoonGame } from '@/components/game';
-import { GAMES } from '@/lib/games';
-
-const game = GAMES.find((g) => g.slug === 'crash-plus')!;
+import { CrashPlusRoom } from './crash-plus-room';
 
 export const metadata: Metadata = {
-  title: game.name,
-  description: `${game.tagline} — yakında`,
+  title: 'Crash+ · Rush',
+  description:
+    'Crash + Rush — 2% anlık patlama. Yüksek varyans, %98 standart Crash eğrisi. Provably Fair.',
 };
 
-export default function Page() {
-  return <ComingSoonGame game={game} />;
+export default function CrashPlusPage() {
+  return <CrashPlusRoom />;
 }

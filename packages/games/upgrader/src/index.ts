@@ -1,3 +1,10 @@
-// upgrader game engine. Implements GameEngine<TInput, TResult> from @crazycase/core.
-// PF mapper goes here — same function is exported to the verifier for client-side verification.
+export type { UpgraderInput, UpgraderResult } from './types';
+export {
+  upgraderRoll,
+  probabilityForUpgrade,
+  multiplierForUpgrade,
+  UPGRADER_HOUSE_EDGE,
+  UPGRADER_MAX_PROBABILITY,
+} from './mapper';
+export { UpgraderEngine, type UpgraderEngineConfig } from './engine';
 export const gameType = 'upgrader';

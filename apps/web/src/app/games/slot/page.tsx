@@ -1,14 +1,11 @@
 import type { Metadata } from 'next';
-import { ComingSoonGame } from '@/components/game';
-import { GAMES } from '@/lib/games';
-
-const game = GAMES.find((g) => g.slug === 'slot')!;
+import { SlotRoom } from './slot-room';
 
 export const metadata: Metadata = {
-  title: game.name,
-  description: `${game.tagline} — yakında`,
+  title: 'Slot Machine',
+  description: 'Sweet Bonanza tarzı 5×3 grid — saçma ödeme, 8 sembol, ağır kazançlar. Provably Fair.',
 };
 
-export default function Page() {
-  return <ComingSoonGame game={game} />;
+export default function SlotPage() {
+  return <SlotRoom />;
 }

@@ -13,6 +13,8 @@ import 'server-only';
 export type LiveDropGame =
   | 'case-opening'
   | 'crash'
+  | 'crash-plus'
+  | 'lava'
   | 'roulette'
   | 'mines'
   | 'coinflip'
