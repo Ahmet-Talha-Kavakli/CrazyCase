@@ -1,6 +1,9 @@
 import 'server-only';
 import { PAYOUT_MULTIPLIER, rouletteRoll, type RouletteColor } from '@crazycase/game-roulette';
 import { createServerSeed, hashServerSeed, computeHMAC } from '@crazycase/provably-fair';
+import { pushLiveDrop } from './live-drops';
+
+const COLOR_LABEL: Record<RouletteColor, string> = { red: 'Kırmızı', black: 'Siyah', green: 'Yeşil' };
 
 /**
  * Continuous Roulette room — server-side singleton game loop.
@@ -154,6 +157,18 @@ function tick(): void {
         const mult = PAYOUT_MULTIPLIER[cur.winningColor];
         bettor.totalPayout = winningStake * BigInt(mult);
         bettor.settled = true;
+        const net = bettor.totalPayout - bettor.totalBet;
+        if (net > 0n) {
+          pushLiveDrop({
+            playerId: bettor.playerId,
+            username: bettor.username,
+            gameType: 'roulette',
+            outcomeLabel: `${COLOR_LABEL[cur.winningColor]} ${mult}×`,
+            multiplier: mult,
+            netCC: net.toString(),
+            payoutCC: bettor.totalPayout.toString(),
+          });
+        }
       }
       cur.phase = 'result';
       cur.phaseStartedAt = Date.now();

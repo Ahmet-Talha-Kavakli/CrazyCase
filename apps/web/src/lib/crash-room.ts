@@ -1,6 +1,7 @@
 import 'server-only';
 import { multiplierAt, crashMultiplier } from '@crazycase/game-crash';
 import { createServerSeed, hashServerSeed, computeHMAC } from '@crazycase/provably-fair';
+import { pushLiveDrop } from './live-drops';
 
 /**
  * Continuous Crash room — server-side singleton game loop.
@@ -156,6 +157,22 @@ function tick(): void {
         nonce: cur.nonce,
       });
       if (r.history.length > 60) r.history.length = 60;
+
+      // Push live drops for everyone who cashed out with net positive.
+      for (const bettor of cur.bettors.values()) {
+        if (bettor.cashedOutAt === null) continue;
+        const net = bettor.payoutCC - bettor.betCC;
+        if (net <= 0n) continue;
+        pushLiveDrop({
+          playerId: bettor.playerId,
+          username: bettor.username,
+          gameType: 'crash',
+          outcomeLabel: `${bettor.cashedOutAt.toFixed(2)}×`,
+          multiplier: bettor.cashedOutAt,
+          netCC: net.toString(),
+          payoutCC: bettor.payoutCC.toString(),
+        });
+      }
     }
     return;
   }

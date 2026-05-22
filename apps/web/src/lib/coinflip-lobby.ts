@@ -2,6 +2,7 @@ import 'server-only';
 import { CoinflipEngine, coinflipResult, type CoinflipSide } from '@crazycase/game-coinflip';
 import { createServerSeed, hashServerSeed, computeHMAC } from '@crazycase/provably-fair';
 import type { Player, RoundContext } from '@crazycase/core';
+import { pushLiveDrop } from './live-drops';
 
 /**
  * Coinflip lobby — server-side singleton state.
@@ -248,6 +249,21 @@ async function settleCoinflip(cf: CoinflipRecord): Promise<void> {
   cf.state = 'settled';
   cf.settledAt = Date.now();
   cf.revealedServerSeed = cf.serverSeed;
+
+  // Live drop for the winner.
+  const winnerUsername =
+    outcome.result.winnerId === creator.id ? cf.createdBy.username : (cf.opponent?.username ?? 'Player');
+  const netCC = outcome.result.payoutCC - cf.betCC;
+  if (netCC > 0n) {
+    pushLiveDrop({
+      playerId: outcome.result.winnerId,
+      username: winnerUsername,
+      gameType: 'coinflip',
+      outcomeLabel: `${outcome.result.winnerSide} won`,
+      netCC: netCC.toString(),
+      payoutCC: outcome.result.payoutCC.toString(),
+    });
+  }
 }
 
 function tick(): void {

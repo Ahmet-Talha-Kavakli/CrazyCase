@@ -12,9 +12,11 @@ import { cn } from '@crazycase/ui/lib/cn';
 const NAV_LINKS = [
   { href: '/', label: 'Ana sayfa' },
   { href: '/games/case-opening', label: 'Oyunlar', match: '/games' },
+  { href: '/leaderboards', label: 'Liderlik' },
+  { href: '/rewards', label: 'Ödüller' },
+  { href: '/vip', label: 'VIP' },
   { href: '/inventory', label: 'Envanter' },
   { href: '/profile', label: 'Profil' },
-  { href: '/provably-fair', label: 'Provably Fair' },
 ] as const;
 
 export function TopNav() {

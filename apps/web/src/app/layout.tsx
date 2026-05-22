@@ -1,6 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import { Sora } from 'next/font/google';
-import { Footer, Toaster, TopNav } from '@/components/layout';
+import { ChatSidebar, Footer, LiveDropsTicker, Toaster, TopNav } from '@/components/layout';
 import './globals.css';
 
 const sora = Sora({
@@ -26,8 +26,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="tr" className={sora.variable}>
       <body className="flex min-h-screen flex-col bg-[color:var(--color-surface-primary)]">
         <TopNav />
+        <LiveDropsTicker />
         <main className="flex-1">{children}</main>
         <Footer />
+        <ChatSidebar />
         <Toaster />
       </body>
     </html>
