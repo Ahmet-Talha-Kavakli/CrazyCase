@@ -1,14 +1,11 @@
 import type { Metadata } from 'next';
-import { ComingSoonGame } from '@/components/game';
-import { GAMES } from '@/lib/games';
-
-const game = GAMES.find((g) => g.slug === 'wheel')!;
+import { WheelRoom } from './wheel-room';
 
 export const metadata: Metadata = {
-  title: game.name,
-  description: `${game.tagline} — yakında`,
+  title: 'Wheel of Fortune',
+  description: 'Sarı 2× · Kırmızı 5× · Mavi 10× · Altın 50×. Çark dönüyor. Provably Fair.',
 };
 
-export default function Page() {
-  return <ComingSoonGame game={game} />;
+export default function WheelPage() {
+  return <WheelRoom />;
 }

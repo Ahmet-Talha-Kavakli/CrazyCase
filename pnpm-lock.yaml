@@ -44,12 +44,24 @@ importers:
       '@crazycase/game-crash':
         specifier: workspace:*
         version: link:../../packages/games/crash
+      '@crazycase/game-dice':
+        specifier: workspace:*
+        version: link:../../packages/games/dice
       '@crazycase/game-mines':
         specifier: workspace:*
         version: link:../../packages/games/mines
+      '@crazycase/game-plinko':
+        specifier: workspace:*
+        version: link:../../packages/games/plinko
       '@crazycase/game-roulette':
         specifier: workspace:*
         version: link:../../packages/games/roulette
+      '@crazycase/game-tower':
+        specifier: workspace:*
+        version: link:../../packages/games/tower
+      '@crazycase/game-wheel':
+        specifier: workspace:*
+        version: link:../../packages/games/wheel
       '@crazycase/i18n':
         specifier: workspace:*
         version: link:../../packages/i18n
@@ -634,12 +646,24 @@ importers:
       '@crazycase/game-crash':
         specifier: workspace:*
         version: link:../packages/games/crash
+      '@crazycase/game-dice':
+        specifier: workspace:*
+        version: link:../packages/games/dice
       '@crazycase/game-mines':
         specifier: workspace:*
         version: link:../packages/games/mines
+      '@crazycase/game-plinko':
+        specifier: workspace:*
+        version: link:../packages/games/plinko
       '@crazycase/game-roulette':
         specifier: workspace:*
         version: link:../packages/games/roulette
+      '@crazycase/game-tower':
+        specifier: workspace:*
+        version: link:../packages/games/tower
+      '@crazycase/game-wheel':
+        specifier: workspace:*
+        version: link:../packages/games/wheel
       '@crazycase/provably-fair':
         specifier: workspace:*
         version: link:../packages/provably-fair

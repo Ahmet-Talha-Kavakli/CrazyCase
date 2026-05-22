@@ -27,3 +27,7 @@ export {
 } from '@crazycase/game-roulette';
 export { minesLayout, minesMultiplier } from '@crazycase/game-mines';
 export { coinflipResult, type CoinflipSide } from '@crazycase/game-coinflip';
+export { plinkoPath, plinkoBucketFromPath, plinkoMultiplier } from '@crazycase/game-plinko';
+export { diceRoll, diceMultiplier, diceProbability, diceIsWin } from '@crazycase/game-dice';
+export { towerLayout, towerMultiplier } from '@crazycase/game-tower';
+export { wheelRoll, colorAtSegment, WHEEL_SEGMENTS, type WheelColor } from '@crazycase/game-wheel';

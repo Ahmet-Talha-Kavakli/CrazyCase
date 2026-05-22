@@ -1,14 +1,11 @@
 import type { Metadata } from 'next';
-import { ComingSoonGame } from '@/components/game';
-import { GAMES } from '@/lib/games';
-
-const game = GAMES.find((g) => g.slug === 'plinko')!;
+import { PlinkoRoom } from './plinko-room';
 
 export const metadata: Metadata = {
-  title: game.name,
-  description: `${game.tagline} — yakında`,
+  title: 'Plinko',
+  description: 'Topu düşür, peglere çarpsın, kovaya insin. 8/12/16 sıra · Low/Med/High risk. Provably Fair.',
 };
 
-export default function Page() {
-  return <ComingSoonGame game={game} />;
+export default function PlinkoPage() {
+  return <PlinkoRoom />;
 }

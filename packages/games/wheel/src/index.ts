@@ -1,3 +1,5 @@
-// wheel game engine. Implements GameEngine<TInput, TResult> from @crazycase/core.
-// PF mapper goes here — same function is exported to the verifier for client-side verification.
+export type { WheelColor, WheelBet, WheelInput, WheelResult } from './types';
+export { WHEEL_PAYOUT } from './types';
+export { wheelRoll, colorAtSegment, WHEEL_SEGMENTS, WHEEL_SIZE } from './mapper';
+export { WheelEngine, type WheelEngineConfig } from './engine';
 export const gameType = 'wheel';

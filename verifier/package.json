@@ -18,8 +18,12 @@
     "@crazycase/game-case-opening": "workspace:*",
     "@crazycase/game-coinflip": "workspace:*",
     "@crazycase/game-crash": "workspace:*",
+    "@crazycase/game-dice": "workspace:*",
     "@crazycase/game-mines": "workspace:*",
+    "@crazycase/game-plinko": "workspace:*",
     "@crazycase/game-roulette": "workspace:*",
+    "@crazycase/game-tower": "workspace:*",
+    "@crazycase/game-wheel": "workspace:*",
     "@crazycase/provably-fair": "workspace:*"
   },
   "devDependencies": {

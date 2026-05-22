@@ -1,14 +1,11 @@
 import type { Metadata } from 'next';
-import { ComingSoonGame } from '@/components/game';
-import { GAMES } from '@/lib/games';
-
-const game = GAMES.find((g) => g.slug === 'dice')!;
+import { DiceRoom } from './dice-room';
 
 export const metadata: Metadata = {
-  title: game.name,
-  description: `${game.tagline} — yakında`,
+  title: 'Dice',
+  description: 'Hi-Lo · Hedefi seç, zarı at. Provably Fair · 1% house edge.',
 };
 
-export default function Page() {
-  return <ComingSoonGame game={game} />;
+export default function DicePage() {
+  return <DiceRoom />;
 }
