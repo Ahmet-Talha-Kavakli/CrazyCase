@@ -4,7 +4,7 @@ import { useMemo } from 'react';
 import { multiplierAt } from '@crazycase/game-crash';
 
 interface Props {
-  /** Seconds since round start. 0 when idle. */
+  /** Seconds since round start. 0 when idle/betting. */
   elapsedSec: number;
   /** Current visible multiplier. */
   multiplier: number;
@@ -16,87 +16,110 @@ interface Props {
   autoCashout: number | null;
 }
 
-const VIEW_W = 1000;
+// Logical-space pixels per unit. The plane moves at a steady X velocity; Y is
+// log-scaled so growth above 10× still fits in the same screen budget.
+const PX_PER_SECOND = 90;
+const PX_PER_LOG_E = 220;
+const VIEW_W = 1200;
 const VIEW_H = 540;
 const PAD_LEFT = 36;
 const PAD_RIGHT = 64;
 const PAD_TOP = 32;
 const PAD_BOTTOM = 32;
-
 const PLOT_W = VIEW_W - PAD_LEFT - PAD_RIGHT;
 const PLOT_H = VIEW_H - PAD_TOP - PAD_BOTTOM;
+const CURVE_SAMPLES = 96;
 
-const SAMPLES = 80;
-const MIN_X_SECONDS = 8;
-const MIN_Y_MULTIPLIER = 2.0;
+// Camera target — the plane sits at this fraction of the visible plot. The
+// viewport scrolls past these thresholds so the plane keeps "flying" instead of
+// freezing at the right edge.
+const CAMERA_X_TARGET = 0.55;
+const CAMERA_Y_TARGET = 0.42;
 
-function xToPx(t: number, maxT: number): number {
-  return PAD_LEFT + (t / maxT) * PLOT_W;
+function planePosition(elapsed: number, mult: number): { x: number; y: number } {
+  const x = elapsed * PX_PER_SECOND;
+  const y = -Math.log(Math.max(1, mult)) * PX_PER_LOG_E;
+  return { x, y };
 }
 
-function yToPx(m: number, maxM: number): number {
-  // Log scale so the curve doesn't flatten at high multipliers.
-  const logMax = Math.log(maxM);
-  const logM = Math.log(Math.max(1, m));
-  const ratio = logMax === 0 ? 0 : logM / logMax;
-  return PAD_TOP + PLOT_H - ratio * PLOT_H;
+function cameraOrigin(plane: { x: number; y: number }): { x: number; y: number } {
+  const cameraX = Math.max(0, plane.x - PLOT_W * CAMERA_X_TARGET);
+  const cameraY = Math.min(0, plane.y - PLOT_H * (1 - CAMERA_Y_TARGET));
+  return { x: cameraX, y: cameraY };
 }
 
-function gridMultipliers(maxM: number): number[] {
-  // Choose 4-6 readable lines depending on the multiplier range.
-  if (maxM <= 2.5) return [1.25, 1.5, 1.75, 2];
-  if (maxM <= 5) return [1.5, 2, 3, 4, 5];
-  if (maxM <= 10) return [2, 3, 5, 7, 10];
-  if (maxM <= 25) return [2, 5, 10, 15, 20];
-  if (maxM <= 100) return [2, 5, 10, 25, 50, 100];
-  return [2, 5, 10, 50, 100, 250, 500];
+function logicalToScreen(p: { x: number; y: number }, cam: { x: number; y: number }) {
+  return {
+    sx: PAD_LEFT + (p.x - cam.x),
+    sy: PAD_TOP + PLOT_H + (p.y - cam.y),
+  };
+}
+
+function multiplierGuides(planeY: number): number[] {
+  const minLog = -planeY / PX_PER_LOG_E - PLOT_H / PX_PER_LOG_E;
+  const maxLog = -planeY / PX_PER_LOG_E + (PLOT_H / PX_PER_LOG_E) * 0.2;
+  const candidates = [1.25, 1.5, 2, 3, 5, 7, 10, 15, 25, 50, 100, 250, 1000];
+  return candidates.filter((m) => {
+    const ln = Math.log(m);
+    return ln >= minLog && ln <= maxLog;
+  });
 }
 
 export function CrashChart({ elapsedSec, multiplier, phase, crashPoint, autoCashout }: Props) {
-  const { maxT, maxM, pathD, fillD, rocketX, rocketY, rocketAngle, gridLines } = useMemo(() => {
-    const maxT = Math.max(MIN_X_SECONDS, elapsedSec * 1.15 + 1);
-    const maxM = Math.max(MIN_Y_MULTIPLIER, multiplier * 1.15);
+  const view = useMemo(() => {
+    const plane = planePosition(elapsedSec, multiplier);
+    const cam = cameraOrigin(plane);
 
-    const last = Math.max(elapsedSec, 0);
-    const points: Array<[number, number]> = [];
-    for (let i = 0; i <= SAMPLES; i++) {
-      const t = (last * i) / SAMPLES;
+    const points: Array<{ sx: number; sy: number }> = [];
+    for (let i = 0; i <= CURVE_SAMPLES; i++) {
+      const t = (elapsedSec * i) / CURVE_SAMPLES;
       const m = multiplierAt(t);
-      points.push([xToPx(t, maxT), yToPx(m, maxM)]);
+      const screen = logicalToScreen(planePosition(t, m), cam);
+      points.push(screen);
     }
+
+    const planeScreen = logicalToScreen(plane, cam);
+    let rotation = -25;
+    if (points.length >= 2) {
+      const a = points[points.length - 2]!;
+      const b = points[points.length - 1]!;
+      rotation = (Math.atan2(b.sy - a.sy, b.sx - a.sx) * 180) / Math.PI;
+    }
+
+    const tickStartSec = Math.floor(cam.x / PX_PER_SECOND / 2) * 2;
+    const tickEndSec = Math.ceil((cam.x + PLOT_W) / PX_PER_SECOND / 2) * 2;
+    const xTicks: { sx: number; label: string }[] = [];
+    for (let t = tickStartSec; t <= tickEndSec; t += 2) {
+      if (t < 0) continue;
+      const screen = logicalToScreen({ x: t * PX_PER_SECOND, y: 0 }, cam);
+      xTicks.push({ sx: screen.sx, label: `${t}s` });
+    }
+
+    const guides = multiplierGuides(plane.y).map((m) => {
+      const screen = logicalToScreen({ x: 0, y: -Math.log(m) * PX_PER_LOG_E }, cam);
+      return { m, sy: screen.sy };
+    });
 
     const path =
       points.length === 0
         ? `M ${PAD_LEFT},${PAD_TOP + PLOT_H}`
-        : `M ${points[0]![0]},${PAD_TOP + PLOT_H} L ${points
-            .map(([x, y]) => `${x},${y}`)
-            .join(' L ')}`;
+        : `M ${points[0]!.sx},${points[0]!.sy} ${points
+            .slice(1)
+            .map((p) => `L ${p.sx},${p.sy}`)
+            .join(' ')}`;
 
     const fill =
       points.length === 0
         ? path
-        : `${path} L ${points[points.length - 1]![0]},${PAD_TOP + PLOT_H} Z`;
+        : `${path} L ${points[points.length - 1]!.sx},${PAD_TOP + PLOT_H + 100} L ${points[0]!.sx},${PAD_TOP + PLOT_H + 100} Z`;
 
-    let rocketX = PAD_LEFT;
-    let rocketY = PAD_TOP + PLOT_H;
-    let rocketAngle = -45;
-    if (points.length >= 2) {
-      const tip = points[points.length - 1]!;
-      const prev = points[points.length - 2]!;
-      rocketX = tip[0];
-      rocketY = tip[1];
-      const dx = tip[0] - prev[0];
-      const dy = tip[1] - prev[1];
-      rocketAngle = (Math.atan2(dy, dx) * 180) / Math.PI;
-    }
+    const autoCashoutSy =
+      autoCashout !== null && autoCashout > 1.0
+        ? logicalToScreen({ x: 0, y: -Math.log(autoCashout) * PX_PER_LOG_E }, cam).sy
+        : null;
 
-    const gridLines = gridMultipliers(maxM).map((m) => ({
-      label: m < 10 ? `${m.toFixed(2).replace(/\.?0+$/, '')}×` : `${m}×`,
-      y: yToPx(m, maxM),
-    }));
-
-    return { maxT, maxM, pathD: path, fillD: fill, rocketX, rocketY, rocketAngle, gridLines };
-  }, [elapsedSec, multiplier]);
+    return { path, fill, planeScreen, rotation, xTicks, guides, autoCashoutSy };
+  }, [elapsedSec, multiplier, autoCashout]);
 
   const strokeColor =
     phase === 'crashed'
@@ -105,7 +128,8 @@ export function CrashChart({ elapsedSec, multiplier, phase, crashPoint, autoCash
         ? 'var(--color-accent)'
         : 'var(--color-label-tertiary)';
 
-  const autoCashoutY = autoCashout !== null ? yToPx(autoCashout, maxM) : null;
+  const showPlane = phase === 'running' && elapsedSec > 0;
+  const showBust = phase === 'crashed' && crashPoint !== null;
 
   return (
     <svg
@@ -116,8 +140,12 @@ export function CrashChart({ elapsedSec, multiplier, phase, crashPoint, autoCash
     >
       <defs>
         <linearGradient id="crashFillGradient" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor={strokeColor} stopOpacity="0.35" />
+          <stop offset="0%" stopColor={strokeColor} stopOpacity="0.4" />
           <stop offset="100%" stopColor={strokeColor} stopOpacity="0" />
+        </linearGradient>
+        <linearGradient id="crashSkyGradient" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="var(--color-accent)" stopOpacity="0.08" />
+          <stop offset="100%" stopColor="var(--color-accent)" stopOpacity="0" />
         </linearGradient>
         <filter id="crashGlow" x="-50%" y="-50%" width="200%" height="200%">
           <feGaussianBlur stdDeviation="6" result="blur" />
@@ -126,61 +154,126 @@ export function CrashChart({ elapsedSec, multiplier, phase, crashPoint, autoCash
             <feMergeNode in="SourceGraphic" />
           </feMerge>
         </filter>
-        <pattern id="crashGrid" width="80" height="60" patternUnits="userSpaceOnUse">
-          <path d="M 80 0 L 0 0 0 60" fill="none" stroke="var(--color-separator)" strokeWidth="0.5" opacity="0.4" />
-        </pattern>
+        <filter id="planeShadow" x="-50%" y="-50%" width="200%" height="200%">
+          <feGaussianBlur stdDeviation="3" result="blur" />
+          <feOffset in="blur" dx="0" dy="2" result="offset" />
+          <feMerge>
+            <feMergeNode in="offset" />
+            <feMergeNode in="SourceGraphic" />
+          </feMerge>
+        </filter>
+        <clipPath id="crashPlot">
+          <rect x={PAD_LEFT} y={PAD_TOP} width={PLOT_W} height={PLOT_H} />
+        </clipPath>
       </defs>
 
-      <rect x={PAD_LEFT} y={PAD_TOP} width={PLOT_W} height={PLOT_H} fill="url(#crashGrid)" />
+      <rect
+        x={PAD_LEFT}
+        y={PAD_TOP}
+        width={PLOT_W}
+        height={PLOT_H}
+        fill="url(#crashSkyGradient)"
+      />
 
-      {gridLines.map((line) => (
-        <g key={line.label}>
+      <g clipPath="url(#crashPlot)">
+        {view.xTicks.map((tick) => (
           <line
+            key={`x-${tick.label}`}
+            x1={tick.sx}
+            x2={tick.sx}
+            y1={PAD_TOP}
+            y2={PAD_TOP + PLOT_H}
+            stroke="var(--color-separator)"
+            strokeWidth="0.5"
+            strokeDasharray="2 8"
+            opacity="0.35"
+          />
+        ))}
+
+        {view.guides.map((g) => (
+          <line
+            key={`y-${g.m}`}
             x1={PAD_LEFT}
             x2={VIEW_W - PAD_RIGHT}
-            y1={line.y}
-            y2={line.y}
+            y1={g.sy}
+            y2={g.sy}
             stroke="var(--color-separator)"
             strokeWidth="0.5"
             strokeDasharray="3 6"
             opacity="0.5"
           />
-          <text
-            x={VIEW_W - PAD_RIGHT + 8}
-            y={line.y + 4}
-            fontSize="13"
-            fill="var(--color-label-tertiary)"
-            fontFamily="var(--font-sans)"
-            fontWeight="500"
-          >
-            {line.label}
-          </text>
-        </g>
-      ))}
+        ))}
 
-      {autoCashoutY !== null && (
-        <g>
+        {view.autoCashoutSy !== null && (
           <line
             x1={PAD_LEFT}
             x2={VIEW_W - PAD_RIGHT}
-            y1={autoCashoutY}
-            y2={autoCashoutY}
+            y1={view.autoCashoutSy}
+            y2={view.autoCashoutSy}
             stroke="var(--color-system-green)"
             strokeWidth="1"
             strokeDasharray="6 4"
-            opacity="0.6"
+            opacity="0.7"
           />
-          <text
-            x={PAD_LEFT + 6}
-            y={autoCashoutY - 6}
-            fontSize="11"
-            fill="var(--color-system-green)"
-            fontFamily="var(--font-sans)"
-            fontWeight="600"
+        )}
+
+        {elapsedSec > 0 && (
+          <>
+            <path d={view.fill} fill="url(#crashFillGradient)" />
+            <path
+              d={view.path}
+              fill="none"
+              stroke={strokeColor}
+              strokeWidth="3.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              filter="url(#crashGlow)"
+            />
+          </>
+        )}
+
+        {showPlane && (
+          <g
+            transform={`translate(${view.planeScreen.sx} ${view.planeScreen.sy}) rotate(${view.rotation})`}
           >
-            Otomatik {autoCashout!.toFixed(2)}×
-          </text>
-        </g>
+            <Plane color={strokeColor} />
+          </g>
+        )}
+
+        {showBust && (
+          <g transform={`translate(${view.planeScreen.sx} ${view.planeScreen.sy})`}>
+            <circle r="26" fill="var(--color-system-red)" opacity="0.18" />
+            <circle r="14" fill="var(--color-system-red)" opacity="0.4" />
+            <circle r="6" fill="var(--color-system-red)" />
+          </g>
+        )}
+      </g>
+
+      {view.guides.map((g) => (
+        <text
+          key={`y-label-${g.m}`}
+          x={VIEW_W - PAD_RIGHT + 8}
+          y={g.sy + 4}
+          fontSize="13"
+          fill="var(--color-label-tertiary)"
+          fontFamily="var(--font-sans)"
+          fontWeight="500"
+        >
+          {g.m < 10 ? `${g.m.toFixed(2).replace(/\.?0+$/, '')}×` : `${g.m}×`}
+        </text>
+      ))}
+
+      {view.autoCashoutSy !== null && (
+        <text
+          x={PAD_LEFT + 8}
+          y={view.autoCashoutSy - 6}
+          fontSize="11"
+          fill="var(--color-system-green)"
+          fontFamily="var(--font-sans)"
+          fontWeight="600"
+        >
+          Otomatik {autoCashout!.toFixed(2)}×
+        </text>
       )}
 
       <line
@@ -201,35 +294,22 @@ export function CrashChart({ elapsedSec, multiplier, phase, crashPoint, autoCash
         strokeWidth="0.5"
         opacity="0.6"
       />
-
-      {elapsedSec > 0 && (
-        <>
-          <path d={fillD} fill="url(#crashFillGradient)" />
-          <path
-            d={pathD}
-            fill="none"
-            stroke={strokeColor}
-            strokeWidth="3"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            filter="url(#crashGlow)"
-          />
-        </>
-      )}
-
-      {phase === 'running' && elapsedSec > 0 && (
-        <g transform={`translate(${rocketX} ${rocketY}) rotate(${rocketAngle})`}>
-          <circle r="14" fill={strokeColor} opacity="0.18" filter="url(#crashGlow)" />
-          <polygon points="14,0 -10,-7 -6,0 -10,7" fill={strokeColor} filter="url(#crashGlow)" />
-        </g>
-      )}
-
-      {phase === 'crashed' && crashPoint !== null && (
-        <g transform={`translate(${rocketX} ${rocketY})`}>
-          <circle r="18" fill="var(--color-system-red)" opacity="0.25" />
-          <circle r="6" fill="var(--color-system-red)" />
-        </g>
-      )}
     </svg>
+  );
+}
+
+function Plane({ color }: { color: string }) {
+  return (
+    <g filter="url(#planeShadow)">
+      <circle r="22" fill={color} opacity="0.12" />
+      <g fill={color}>
+        <path d="M 18 0 L -4 -3 L -10 -3 L -14 -2 L -14 -1 L -2 0 L -14 1 L -14 2 L -10 3 L -4 3 Z" />
+        <path d="M -2 -2 L 2 -10 L 5 -10 L 4 -2 Z" />
+        <path d="M -2 2 L 2 10 L 5 10 L 4 2 Z" />
+        <path d="M -7 -3 L -10 -6 L -8 -6 L -5 -3 Z" opacity="0.85" />
+        <path d="M -7 3 L -10 6 L -8 6 L -5 3 Z" opacity="0.85" />
+      </g>
+      <path d="M 18 0 L 22 -1 L 22 1 Z" fill="#ffffff" opacity="0.9" />
+    </g>
   );
 }
