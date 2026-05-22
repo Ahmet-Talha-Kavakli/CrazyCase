@@ -9,7 +9,7 @@ import { Badge } from '@/components/ui/badge';
 import { SkinThumbnail } from '@/components/skin/skin-thumbnail';
 import { RarityBadge } from '@/components/skin/rarity-badge';
 import { formatCC, rarityColor } from '@/lib/format';
-import { UPGRADER_HOUSE_EDGE, UPGRADER_MAX_PROBABILITY } from '@/lib/upgrader-session';
+import { UPGRADER_HOUSE_EDGE, UPGRADER_MAX_PROBABILITY } from '@crazycase/game-upgrader';
 import type { SerialisedSkin } from './upgrader-room';
 
 const RARITIES = [
