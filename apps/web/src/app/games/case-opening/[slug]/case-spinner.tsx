@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { SkinThumbnail } from '@/components/skin/skin-thumbnail';
 import { rarityColor, rarityLabel } from '@/lib/format';
 
 export interface SpinnerSkin {
@@ -8,6 +9,7 @@ export interface SpinnerSkin {
   name: string;
   weapon: string;
   rarity: string;
+  imageUrl: string;
 }
 
 interface Props {
@@ -17,19 +19,13 @@ interface Props {
   onFinish: () => void;
 }
 
-const TILE_WIDTH = 144;
-const TILE_GAP = 8;
+const TILE_WIDTH = 168;
+const TILE_GAP = 12;
 const STEP = TILE_WIDTH + TILE_GAP;
-const STRIP_LENGTH = 60;
-const WINNING_INDEX = 52;
-const SPIN_DURATION_MS = 5400;
+const STRIP_LENGTH = 70;
+const WINNING_INDEX = 60;
+const SPIN_DURATION_MS = 6000;
 
-/**
- * Horizontal roulette. Builds a strip of TILES from the pool, with the winning
- * skin placed at a fixed late index, then translates the strip so the winner
- * lands under the centre pointer. CSS cubic-bezier deceleration only — no
- * runtime animation library required.
- */
 export function CaseSpinner({ pool, winningSkin, isSpinning, onFinish }: Props) {
   const [strip, setStrip] = useState<SpinnerSkin[]>(() => buildInitialStrip(pool));
   const [translate, setTranslate] = useState(0);
@@ -45,18 +41,20 @@ export function CaseSpinner({ pool, winningSkin, isSpinning, onFinish }: Props) 
     const nextStrip = buildStrip(pool, winningSkin);
     setStrip(nextStrip);
 
-    const jitter = Math.floor(Math.random() * (STEP * 0.7) - STEP * 0.35);
+    const jitter = Math.floor(Math.random() * (STEP * 0.6) - STEP * 0.3);
     const container = containerRef.current;
     const containerWidth = container?.offsetWidth ?? 0;
     const centreOffset = containerWidth / 2 - TILE_WIDTH / 2;
     const targetX = -(WINNING_INDEX * STEP) + centreOffset + jitter;
 
     const start = requestAnimationFrame(() => {
-      setTransition(`transform ${SPIN_DURATION_MS}ms cubic-bezier(0.12, 0.62, 0.18, 1)`);
+      setTransition(
+        `transform ${SPIN_DURATION_MS}ms cubic-bezier(0.08, 0.6, 0.16, 1)`,
+      );
       setTranslate(targetX);
     });
 
-    const finish = setTimeout(onFinish, SPIN_DURATION_MS + 120);
+    const finish = setTimeout(onFinish, SPIN_DURATION_MS + 200);
 
     return () => {
       cancelAnimationFrame(start);
@@ -67,23 +65,31 @@ export function CaseSpinner({ pool, winningSkin, isSpinning, onFinish }: Props) 
   return (
     <div
       ref={containerRef}
-      className="relative h-44 w-full overflow-hidden rounded-[--radius-md] bg-[color:var(--color-surface-tertiary)]"
+      className="relative h-56 w-full overflow-hidden rounded-[--radius-lg] bg-[color:var(--color-surface-tertiary)]"
     >
       <div
         aria-hidden
-        className="pointer-events-none absolute inset-y-0 left-0 z-10 w-16 bg-gradient-to-r from-[color:var(--color-surface-tertiary)] to-transparent"
+        className="pointer-events-none absolute inset-y-0 left-0 z-10 w-24 bg-gradient-to-r from-[color:var(--color-surface-tertiary)] via-[color:var(--color-surface-tertiary)]/80 to-transparent"
       />
       <div
         aria-hidden
-        className="pointer-events-none absolute inset-y-0 right-0 z-10 w-16 bg-gradient-to-l from-[color:var(--color-surface-tertiary)] to-transparent"
+        className="pointer-events-none absolute inset-y-0 right-0 z-10 w-24 bg-gradient-to-l from-[color:var(--color-surface-tertiary)] via-[color:var(--color-surface-tertiary)]/80 to-transparent"
       />
       <div
         aria-hidden
-        className="pointer-events-none absolute inset-y-0 left-1/2 z-20 w-0.5 -translate-x-1/2 bg-[color:var(--color-accent)]"
+        className="pointer-events-none absolute inset-y-0 left-1/2 z-20 w-px -translate-x-1/2 bg-[color:var(--color-accent)] shadow-[0_0_24px_var(--color-accent)]"
+      />
+      <div
+        aria-hidden
+        className="pointer-events-none absolute left-1/2 top-2 z-20 h-2 w-2 -translate-x-1/2 rotate-45 bg-[color:var(--color-accent)]"
+      />
+      <div
+        aria-hidden
+        className="pointer-events-none absolute bottom-2 left-1/2 z-20 h-2 w-2 -translate-x-1/2 rotate-45 bg-[color:var(--color-accent)]"
       />
 
       <div
-        className="flex h-full items-center py-3"
+        className="flex h-full items-center py-4"
         style={{
           transform: `translateX(${translate}px)`,
           transition,
@@ -91,32 +97,34 @@ export function CaseSpinner({ pool, winningSkin, isSpinning, onFinish }: Props) 
           paddingLeft: `${TILE_GAP}px`,
         }}
       >
-        {strip.map((skin, idx) => {
-          const color = rarityColor(skin.rarity);
-          return (
-            <div
-              key={`${skin.id}-${idx}`}
-              className="flex h-[calc(100%-1rem)] shrink-0 flex-col justify-between rounded-[--radius-sm] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-secondary)] p-2"
-              style={{ width: `${TILE_WIDTH}px` }}
-            >
-              <div
-                className="aspect-[4/3] w-full rounded-[--radius-xs]"
-                style={{
-                  background: `radial-gradient(circle at 50% 40%, ${color}55, transparent 70%), var(--color-surface-primary)`,
-                }}
-              />
-              <div className="mt-1.5 truncate text-[11px] font-medium text-[color:var(--color-label-primary)]">
-                {skin.name}
-              </div>
-              <div
-                className="truncate text-[9px] font-semibold uppercase tracking-wide"
-                style={{ color }}
-              >
-                {rarityLabel(skin.rarity)}
-              </div>
-            </div>
-          );
-        })}
+        {strip.map((skin, idx) => (
+          <SpinnerTile key={`${skin.id}-${idx}`} skin={skin} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function SpinnerTile({ skin }: { skin: SpinnerSkin }) {
+  const color = rarityColor(skin.rarity);
+  return (
+    <div
+      className="flex shrink-0 flex-col rounded-[--radius-md] border bg-[color:var(--color-surface-secondary)]"
+      style={{ width: `${TILE_WIDTH}px`, height: '180px', borderColor: `${color}44` }}
+    >
+      <div className="flex-1 px-1.5 pt-1.5">
+        <SkinThumbnail skin={skin} size="xs" className="h-full" />
+      </div>
+      <div className="px-2 pb-2 pt-1">
+        <div className="truncate text-[11px] font-medium text-[color:var(--color-label-primary)]">
+          {skin.name}
+        </div>
+        <div
+          className="truncate text-[9px] font-semibold uppercase tracking-wider"
+          style={{ color }}
+        >
+          {rarityLabel(skin.rarity)}
+        </div>
       </div>
     </div>
   );
@@ -124,11 +132,7 @@ export function CaseSpinner({ pool, winningSkin, isSpinning, onFinish }: Props) 
 
 function buildInitialStrip(pool: SpinnerSkin[]): SpinnerSkin[] {
   if (pool.length === 0) return [];
-  const out: SpinnerSkin[] = [];
-  for (let i = 0; i < STRIP_LENGTH; i++) {
-    out.push(pool[i % pool.length]!);
-  }
-  return out;
+  return Array.from({ length: STRIP_LENGTH }, (_, i) => pool[i % pool.length]!);
 }
 
 function buildStrip(pool: SpinnerSkin[], winning: SpinnerSkin): SpinnerSkin[] {
@@ -138,8 +142,7 @@ function buildStrip(pool: SpinnerSkin[], winning: SpinnerSkin): SpinnerSkin[] {
     if (i === WINNING_INDEX) {
       out.push(winning);
     } else {
-      const pick = pool[Math.floor(Math.random() * pool.length)]!;
-      out.push(pick);
+      out.push(pool[Math.floor(Math.random() * pool.length)]!);
     }
   }
   return out;

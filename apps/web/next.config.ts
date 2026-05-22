@@ -17,6 +17,10 @@ const config: NextConfig = {
       { protocol: 'https', hostname: 'cdn.crazycase.com' },
       { protocol: 'https', hostname: '*.supabase.co' },
       { protocol: 'https', hostname: 'img.clerk.com' },
+      { protocol: 'https', hostname: 'community.akamai.steamstatic.com' },
+      { protocol: 'https', hostname: 'community.cloudflare.steamstatic.com' },
+      { protocol: 'https', hostname: 'community.fastly.steamstatic.com' },
+      { protocol: 'https', hostname: 'steamcommunity-a.akamaihd.net' },
     ],
   },
 };

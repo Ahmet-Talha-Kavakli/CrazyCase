@@ -2,7 +2,13 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { Lock, ShieldCheck } from 'lucide-react';
+import Image from 'next/image';
+import { ChevronLeft, Lock, ShieldCheck, Sparkles } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { Heading, Text } from '@/components/ui/typography';
+import { RarityBadge, SkinCard } from '@/components/skin';
+import { SkinThumbnail } from '@/components/skin/skin-thumbnail';
 import { createInventoryItem, useWallet } from '@/lib/store';
 import { ccToUsd, formatCC, rarityColor, rarityLabel } from '@/lib/format';
 import { CaseSpinner, type SpinnerSkin } from './case-spinner';
@@ -61,12 +67,23 @@ export function CaseRoom({ caseConfig }: { caseConfig: SerialisedCase }) {
   const [phase, setPhase] = useState<Phase>('idle');
   const [result, setResult] = useState<OpenResult | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [autoCredited, setAutoCredited] = useState(false);
   const sessionRequested = useRef(false);
 
   const casePrice = useMemo(() => BigInt(caseConfig.priceCC), [caseConfig.priceCC]);
   const balance = BigInt(balanceCC);
   const insufficient = balance < casePrice;
+  const topItem = useMemo(
+    () => caseConfig.pool.reduce((best, item) => (BigInt(item.skin.priceCC) > BigInt(best.skin.priceCC) ? item : best)),
+    [caseConfig.pool],
+  );
+  const sortedPool = useMemo(
+    () => [...caseConfig.pool].sort((a, b) => a.weight - b.weight),
+    [caseConfig.pool],
+  );
+  const totalWeight = useMemo(
+    () => caseConfig.pool.reduce((s, p) => s + p.weight, 0),
+    [caseConfig.pool],
+  );
 
   useEffect(() => {
     initialiseIfNeeded();
@@ -81,14 +98,17 @@ export function CaseRoom({ caseConfig }: { caseConfig: SerialisedCase }) {
       .catch(() => setError('Provably Fair oturumu açılamadı. Sayfayı yenile.'));
   }, []);
 
-  const spinnerSkins: SpinnerSkin[] = useMemo(() => {
-    return caseConfig.pool.map(({ skin }) => ({
-      id: skin.id,
-      name: skin.name,
-      weapon: skin.weapon,
-      rarity: skin.rarity,
-    }));
-  }, [caseConfig.pool]);
+  const spinnerSkins: SpinnerSkin[] = useMemo(
+    () =>
+      caseConfig.pool.map(({ skin }) => ({
+        id: skin.id,
+        name: skin.name,
+        weapon: skin.weapon,
+        rarity: skin.rarity,
+        imageUrl: skin.imageUrl,
+      })),
+    [caseConfig.pool],
+  );
 
   const winningSpinnerSkin: SpinnerSkin | null =
     result === null
@@ -98,6 +118,7 @@ export function CaseRoom({ caseConfig }: { caseConfig: SerialisedCase }) {
           name: result.wonSkin.name,
           weapon: result.wonSkin.weapon,
           rarity: result.wonSkin.rarity,
+          imageUrl: result.wonSkin.imageUrl,
         };
 
   const open = useCallback(async () => {
@@ -116,18 +137,13 @@ export function CaseRoom({ caseConfig }: { caseConfig: SerialisedCase }) {
 
     setPhase('spinning');
     setResult(null);
-    setAutoCredited(false);
 
     try {
       const clientSeed = crypto.randomUUID();
       const response = await fetch('/api/games/case-opening/open', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          sessionId: session.sessionId,
-          caseId: caseConfig.id,
-          clientSeed,
-        }),
+        body: JSON.stringify({ sessionId: session.sessionId, caseId: caseConfig.id, clientSeed }),
       });
 
       if (!response.ok) {
@@ -137,11 +153,7 @@ export function CaseRoom({ caseConfig }: { caseConfig: SerialisedCase }) {
 
       const data = (await response.json()) as OpenResult;
       setResult(data);
-      setSession((s) =>
-        s !== null
-          ? { ...s, nonce: data.proof.nonce, serverSeedHash: data.proof.serverSeedHash }
-          : s,
-      );
+      setSession((s) => (s !== null ? { ...s, nonce: data.proof.nonce } : s));
     } catch (err) {
       credit(casePrice);
       setError(err instanceof Error ? err.message : 'Bilinmeyen hata.');
@@ -155,10 +167,7 @@ export function CaseRoom({ caseConfig }: { caseConfig: SerialisedCase }) {
 
   const handleKeep = useCallback(() => {
     if (result === null) return;
-    const skin = {
-      ...result.wonSkin,
-      priceCC: BigInt(result.wonSkin.priceCC),
-    };
+    const skin = { ...result.wonSkin, priceCC: BigInt(result.wonSkin.priceCC) };
     addInventoryItem(createInventoryItem(skin, 'case-opening', caseConfig.id));
     recordHistory(buildHistory(caseConfig, result, casePrice));
     setPhase('idle');
@@ -172,27 +181,20 @@ export function CaseRoom({ caseConfig }: { caseConfig: SerialisedCase }) {
     recordHistory(buildHistory(caseConfig, result, casePrice));
     setPhase('idle');
     setResult(null);
-    setAutoCredited(true);
   }, [result, credit, recordHistory, caseConfig, casePrice]);
+
+  const topColor = rarityColor(topItem.skin.rarity);
 
   return (
     <section className="space-y-8">
-      <header className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <Link
-            href="/games/case-opening"
-            className="text-sm text-[color:var(--color-label-secondary)] hover:underline"
-          >
-            ← Tüm kasalar
-          </Link>
-          <h1 className="mt-1 text-3xl font-bold tracking-tight text-[color:var(--color-label-primary)]">
-            {caseConfig.name}
-          </h1>
-          <div className="mt-1 text-sm text-[color:var(--color-label-secondary)]">
-            {caseConfig.pool.length} skin · {formatCC(casePrice)} CC ({ccToUsd(casePrice)})
-          </div>
-        </div>
-
+      <div className="flex items-center justify-between gap-4">
+        <Link
+          href="/games/case-opening"
+          className="inline-flex items-center gap-1 text-sm text-[color:var(--color-label-secondary)] hover:text-[color:var(--color-label-primary)]"
+        >
+          <ChevronLeft className="h-4 w-4" aria-hidden />
+          Tüm kasalar
+        </Link>
         {session !== null && (
           <details className="rounded-[--radius-md] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-secondary)] px-3 py-2 text-xs">
             <summary className="flex cursor-pointer items-center gap-1.5 text-[color:var(--color-label-secondary)]">
@@ -211,153 +213,169 @@ export function CaseRoom({ caseConfig }: { caseConfig: SerialisedCase }) {
             </dl>
           </details>
         )}
-      </header>
-
-      <div className="rounded-[--radius-lg] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-secondary)] p-6">
-        <CaseSpinner
-          pool={spinnerSkins}
-          winningSkin={winningSpinnerSkin}
-          isSpinning={phase === 'spinning'}
-          onFinish={handleSpinnerFinish}
-        />
-
-        <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-          {phase === 'idle' && (
-            <button
-              type="button"
-              onClick={open}
-              disabled={session === null || insufficient}
-              className="inline-flex items-center gap-2 rounded-[--radius-sm] bg-[color:var(--color-accent)] px-6 py-2.5 text-sm font-semibold text-white shadow-md transition hover:bg-[color:var(--color-accent-hover)] disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {insufficient ? <Lock className="h-4 w-4" aria-hidden /> : null}
-              {insufficient
-                ? 'Yetersiz bakiye'
-                : session === null
-                  ? 'Oturum yükleniyor…'
-                  : `Aç — ${formatCC(casePrice)} CC`}
-            </button>
-          )}
-
-          {phase === 'spinning' && (
-            <div className="text-sm text-[color:var(--color-label-secondary)]">Açılıyor…</div>
-          )}
-
-          {phase === 'revealed' && result !== null && (
-            <div className="flex w-full max-w-md flex-col items-center gap-4">
-              <RevealCard skin={result.wonSkin} />
-              <div className="flex gap-3">
-                <button
-                  type="button"
-                  onClick={handleKeep}
-                  className="rounded-[--radius-sm] bg-[color:var(--color-accent)] px-5 py-2 text-sm font-semibold text-white hover:bg-[color:var(--color-accent-hover)]"
-                >
-                  Envantere ekle
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSell}
-                  className="rounded-[--radius-sm] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-tertiary)] px-5 py-2 text-sm font-medium text-[color:var(--color-label-primary)] hover:bg-[color:var(--color-surface-primary)]"
-                >
-                  Sat — {formatCC(BigInt(result.wonSkin.priceCC))} CC
-                </button>
-              </div>
-              {autoCredited && (
-                <div className="text-xs text-[color:var(--color-label-tertiary)]">
-                  Skin satıldı, CC bakiyene eklendi.
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-
-        {error !== null && (
-          <div className="mt-4 rounded-[--radius-sm] bg-[color:var(--color-system-red)]/10 px-4 py-2 text-center text-sm text-[color:var(--color-system-red)]">
-            {error}
-          </div>
-        )}
       </div>
 
-      <section>
-        <h2 className="mb-4 text-lg font-semibold text-[color:var(--color-label-primary)]">
+      <Card variant="glass" padding="lg" radius="xl">
+        <div className="grid gap-6 md:grid-cols-[280px_1fr] md:items-center">
+          <div
+            className="relative aspect-square overflow-hidden rounded-[--radius-lg]"
+            style={{
+              background: `radial-gradient(circle at 50% 30%, ${topColor}44, transparent 65%), var(--color-surface-tertiary)`,
+            }}
+          >
+            {caseConfig.imageUrl !== '' && (
+              <Image
+                src={caseConfig.imageUrl}
+                alt={caseConfig.name}
+                width={520}
+                height={520}
+                unoptimized
+                className="absolute inset-0 m-auto h-[80%] w-auto max-w-[80%] object-contain drop-shadow-2xl"
+              />
+            )}
+          </div>
+          <div>
+            <Heading level="title-1" as="h1">
+              {caseConfig.name}
+            </Heading>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <RarityBadge rarity={topItem.skin.rarity} size="sm" />
+              <Text variant="callout" as="span">
+                Top drop:{' '}
+                <span className="font-medium text-[color:var(--color-label-primary)]">
+                  {topItem.skin.name}
+                </span>
+              </Text>
+            </div>
+            <div className="mt-6 flex items-end justify-between gap-4">
+              <div>
+                <div className="text-[40px] font-bold leading-none tabular-nums text-[color:var(--color-label-primary)]">
+                  {formatCC(casePrice)}
+                  <span className="ml-2 text-[16px] font-medium text-[color:var(--color-label-tertiary)]">
+                    CC
+                  </span>
+                </div>
+                <Text variant="footnote" className="mt-1">
+                  ≈ {ccToUsd(casePrice)} · {caseConfig.pool.length} skin
+                </Text>
+              </div>
+              <Button
+                size="xl"
+                variant="primary"
+                disabled={session === null || insufficient || phase !== 'idle'}
+                loading={phase === 'spinning' && result === null}
+                onClick={open}
+                leftIcon={insufficient ? <Lock className="h-4 w-4" aria-hidden /> : <Sparkles className="h-4 w-4" aria-hidden />}
+              >
+                {insufficient ? 'Yetersiz bakiye' : session === null ? 'Yükleniyor…' : 'Kasayı aç'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      </Card>
+
+      <CaseSpinner
+        pool={spinnerSkins}
+        winningSkin={winningSpinnerSkin}
+        isSpinning={phase === 'spinning'}
+        onFinish={handleSpinnerFinish}
+      />
+
+      {phase === 'revealed' && result !== null && (
+        <RevealPanel skin={result.wonSkin} onKeep={handleKeep} onSell={handleSell} />
+      )}
+
+      {error !== null && (
+        <div className="rounded-[--radius-md] bg-[color:var(--color-system-red)]/10 px-4 py-3 text-center text-sm text-[color:var(--color-system-red)]">
+          {error}
+        </div>
+      )}
+
+      <section className="space-y-4">
+        <Heading level="title-3" as="h2">
           İçindekiler
-        </h2>
+        </Heading>
         <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-          {[...caseConfig.pool]
-            .sort((a, b) => a.weight - b.weight)
-            .map(({ skin, weight }) => {
-              const totalWeight = caseConfig.pool.reduce((s, p) => s + p.weight, 0);
-              const pct = (weight / totalWeight) * 100;
-              return (
-                <li
-                  key={skin.id}
-                  className="overflow-hidden rounded-[--radius-md] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-tertiary)] p-3"
-                >
-                  <div
-                    className="mb-2 aspect-square rounded-[--radius-sm]"
-                    style={{
-                      background: `radial-gradient(circle at 50% 50%, ${rarityColor(skin.rarity)}40, transparent 65%), var(--color-surface-secondary)`,
-                    }}
-                  />
-                  <div className="space-y-0.5">
-                    <div
-                      className="text-[10px] font-medium uppercase tracking-wide"
-                      style={{ color: rarityColor(skin.rarity) }}
-                    >
-                      {rarityLabel(skin.rarity)}
-                    </div>
-                    <div className="text-sm font-medium text-[color:var(--color-label-primary)]">
-                      {skin.name}
-                    </div>
-                    <div className="text-xs text-[color:var(--color-label-tertiary)]">
-                      {formatCC(BigInt(skin.priceCC))} CC · {pct.toFixed(2)}%
-                    </div>
-                  </div>
-                </li>
-              );
-            })}
+          {sortedPool.map(({ skin, weight }) => {
+            const pct = (weight / totalWeight) * 100;
+            return (
+              <li key={skin.id}>
+                <SkinCard
+                  skin={skin}
+                  thumbnailSize="sm"
+                  caption={`Şans: ${pct.toFixed(2)}%`}
+                />
+              </li>
+            );
+          })}
         </ul>
       </section>
     </section>
   );
 }
 
-function RevealCard({ skin }: { skin: SerialisedSkin }) {
+function RevealPanel({
+  skin,
+  onKeep,
+  onSell,
+}: {
+  skin: SerialisedSkin;
+  onKeep: () => void;
+  onSell: () => void;
+}) {
   const color = rarityColor(skin.rarity);
+  const price = BigInt(skin.priceCC);
   return (
-    <div
-      className="w-full overflow-hidden rounded-[--radius-lg] border bg-[color:var(--color-surface-tertiary)] p-5 text-center transition"
-      style={{
-        borderColor: color,
-        boxShadow: `0 0 0 1px ${color}33, 0 12px 40px ${color}33`,
-      }}
+    <Card
+      variant="solid"
+      padding="lg"
+      radius="xl"
+      className="border-[color:var(--rarity-color)] shadow-[0_0_64px_var(--rarity-glow)]"
+      style={
+        {
+          '--rarity-color': color,
+          '--rarity-glow': `${color}33`,
+        } as React.CSSProperties
+      }
     >
-      <div
-        className="mx-auto mb-3 aspect-[4/3] w-full rounded-[--radius-md]"
-        style={{
-          background: `radial-gradient(circle at 50% 40%, ${color}55, transparent 70%), var(--color-surface-secondary)`,
-        }}
-      />
-      <div
-        className="text-[11px] font-semibold uppercase tracking-wider"
-        style={{ color }}
-      >
-        {rarityLabel(skin.rarity)}
+      <div className="grid items-center gap-6 md:grid-cols-[260px_1fr]">
+        <div className="mx-auto w-full max-w-[260px]">
+          <SkinThumbnail skin={skin} size="lg" />
+        </div>
+        <div className="text-center md:text-left">
+          <div
+            className="text-[11px] font-semibold uppercase tracking-wider"
+            style={{ color }}
+          >
+            {rarityLabel(skin.rarity)} · Kazandın
+          </div>
+          <Heading level="title-2" as="h3" className="mt-1">
+            {skin.name}
+          </Heading>
+          <Text variant="footnote" className="mt-1">
+            {skin.weapon}
+          </Text>
+          <div className="mt-3 text-[32px] font-bold leading-none tabular-nums text-[color:var(--color-label-primary)]">
+            {formatCC(price)}
+            <span className="ml-2 text-[14px] font-medium text-[color:var(--color-label-tertiary)]">
+              CC · {ccToUsd(price)}
+            </span>
+          </div>
+          <div className="mt-5 flex flex-wrap justify-center gap-2 md:justify-start">
+            <Button variant="primary" size="lg" onClick={onKeep}>
+              Envantere ekle
+            </Button>
+            <Button variant="secondary" size="lg" onClick={onSell}>
+              Sat — {formatCC(price)} CC
+            </Button>
+          </div>
+        </div>
       </div>
-      <div className="mt-1 text-lg font-semibold text-[color:var(--color-label-primary)]">
-        {skin.name}
-      </div>
-      <div className="mt-0.5 text-sm text-[color:var(--color-label-secondary)]">
-        {formatCC(BigInt(skin.priceCC))} CC · {ccToUsd(BigInt(skin.priceCC))}
-      </div>
-    </div>
+    </Card>
   );
 }
 
-function buildHistory(
-  caseConfig: SerialisedCase,
-  result: OpenResult,
-  casePrice: bigint,
-) {
+function buildHistory(caseConfig: SerialisedCase, result: OpenResult, casePrice: bigint) {
   return {
     roundId: result.roundId,
     gameType: 'case-opening' as const,
