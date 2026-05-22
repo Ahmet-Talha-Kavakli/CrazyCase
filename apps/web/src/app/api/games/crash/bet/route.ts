@@ -1,27 +1,29 @@
 import { NextResponse } from 'next/server';
-import { startRound } from '@/lib/crash-session';
+import { ensureRoomRunning, placeBet, snapshot } from '@/lib/crash-room';
 
 export const dynamic = 'force-dynamic';
 
 interface Body {
-  sessionId?: unknown;
+  playerId?: unknown;
+  username?: unknown;
   betCC?: unknown;
   autoCashout?: unknown;
 }
 
 export async function POST(request: Request) {
+  await ensureRoomRunning();
   const body = (await request.json().catch(() => ({}))) as Body;
-  if (typeof body.sessionId !== 'string') {
-    return NextResponse.json({ error: 'sessionId required' }, { status: 400 });
+  if (typeof body.playerId !== 'string' || typeof body.username !== 'string') {
+    return NextResponse.json({ error: 'playerId and username required' }, { status: 400 });
   }
   if (typeof body.betCC !== 'string' && typeof body.betCC !== 'number') {
-    return NextResponse.json({ error: 'betCC required (string or number)' }, { status: 400 });
+    return NextResponse.json({ error: 'betCC required' }, { status: 400 });
   }
   let betCC: bigint;
   try {
     betCC = BigInt(body.betCC);
   } catch {
-    return NextResponse.json({ error: 'betCC not a valid bigint' }, { status: 400 });
+    return NextResponse.json({ error: 'betCC invalid' }, { status: 400 });
   }
   const autoCashout =
     typeof body.autoCashout === 'number' && Number.isFinite(body.autoCashout)
@@ -29,8 +31,13 @@ export async function POST(request: Request) {
       : undefined;
 
   try {
-    const result = await startRound({ sessionId: body.sessionId, betCC, autoCashout });
-    return NextResponse.json(result);
+    const result = placeBet({
+      playerId: body.playerId,
+      username: body.username,
+      betCC,
+      autoCashout,
+    });
+    return NextResponse.json({ ...result, state: snapshot() });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : 'Unknown error' },

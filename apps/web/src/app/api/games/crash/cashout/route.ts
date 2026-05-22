@@ -1,20 +1,20 @@
 import { NextResponse } from 'next/server';
-import { cashoutRound } from '@/lib/crash-session';
+import { cashoutPlayer, ensureRoomRunning } from '@/lib/crash-room';
 
 export const dynamic = 'force-dynamic';
 
 interface Body {
-  sessionId?: unknown;
-  roundId?: unknown;
+  playerId?: unknown;
 }
 
 export async function POST(request: Request) {
+  await ensureRoomRunning();
   const body = (await request.json().catch(() => ({}))) as Body;
-  if (typeof body.sessionId !== 'string' || typeof body.roundId !== 'string') {
-    return NextResponse.json({ error: 'sessionId and roundId required' }, { status: 400 });
+  if (typeof body.playerId !== 'string') {
+    return NextResponse.json({ error: 'playerId required' }, { status: 400 });
   }
   try {
-    const result = cashoutRound(body.sessionId, body.roundId);
+    const result = cashoutPlayer(body.playerId);
     return NextResponse.json(result);
   } catch (err) {
     return NextResponse.json(
