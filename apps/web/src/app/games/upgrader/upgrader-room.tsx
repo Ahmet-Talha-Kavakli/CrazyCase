@@ -13,10 +13,7 @@ import { SkinThumbnail } from '@/components/skin/skin-thumbnail';
 import { RarityBadge } from '@/components/skin/rarity-badge';
 import { createInventoryItem, useWallet, type InventoryItem } from '@/lib/store';
 import { useUpgraderStats, type UpgraderRoundStat } from '@/lib/upgrader-stats';
-import {
-  UPGRADER_HOUSE_EDGE,
-  UPGRADER_MAX_PROBABILITY,
-} from '@/lib/upgrader-session';
+import { UPGRADER_HOUSE_EDGE, UPGRADER_MAX_PROBABILITY } from '@crazycase/game-upgrader';
 import { formatCC } from '@/lib/format';
 import { SourcePicker } from './source-picker';
 import { TargetPicker } from './target-picker';
