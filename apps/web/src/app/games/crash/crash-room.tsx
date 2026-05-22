@@ -1,16 +1,18 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ShieldCheck, Sparkles, TrendingUp } from 'lucide-react';
+import { ChevronLeft, ShieldCheck } from 'lucide-react';
 import Link from 'next/link';
 import { multiplierAt } from '@crazycase/game-crash';
-import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Heading, Text } from '@/components/ui/typography';
 import { Badge } from '@/components/ui/badge';
 import { PageHeader } from '@/components/layout/page-header';
 import { useWallet } from '@/lib/store';
-import { ccToUsd, formatCC } from '@/lib/format';
+import { formatCC } from '@/lib/format';
+import { CrashChart } from './crash-chart';
+import { HistoryStrip, type HistoryStripItem } from './history-strip';
+import { BetPanel } from './bet-panel';
 import { cn } from '@crazycase/ui/lib/cn';
 
 type Phase = 'idle' | 'running' | 'crashed';
@@ -38,15 +40,6 @@ interface CashoutResult {
   rngRaw: string;
 }
 
-interface HistoryItem {
-  roundId: string;
-  multiplier: number;
-  busted: boolean;
-  payoutCC: bigint;
-  netCC: bigint;
-  endedAt: number;
-}
-
 const MIN_BET = 10n;
 
 export function CrashRoom() {
@@ -63,14 +56,16 @@ export function CrashRoom() {
   const [round, setRound] = useState<StartResult | null>(null);
   const [activeBetCC, setActiveBetCC] = useState<bigint>(0n);
   const [activeAutoCashout, setActiveAutoCashout] = useState<number | null>(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [liveMultiplier, setLiveMultiplier] = useState(1.0);
   const [lastResult, setLastResult] = useState<CashoutResult | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [history, setHistory] = useState<HistoryStripItem[]>([]);
 
   const sessionRequested = useRef(false);
   const rafRef = useRef<number | null>(null);
   const finalizing = useRef(false);
+  const transitionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     initialiseIfNeeded();
@@ -85,8 +80,15 @@ export function CrashRoom() {
       .catch(() => setError('Provably Fair oturumu açılamadı.'));
   }, []);
 
+  useEffect(() => {
+    return () => {
+      if (transitionTimer.current !== null) clearTimeout(transitionTimer.current);
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+    };
+  }, []);
+
   const balance = BigInt(balanceCC);
-  const parsedBet = useMemo(() => parseBet(betInput), [betInput]);
+  const parsedBet = useMemo(() => parsePositiveBigInt(betInput), [betInput]);
   const parsedAutoCashout = useMemo(() => parseMultiplier(autoCashoutInput), [autoCashoutInput]);
 
   const startRound = useCallback(async () => {
@@ -133,6 +135,7 @@ export function CrashRoom() {
       setActiveAutoCashout(parsedAutoCashout ?? null);
       setSession((s) => (s !== null ? { ...s, nonce: data.nonce } : s));
       setPhase('running');
+      setElapsedSec(0);
       setLiveMultiplier(1.0);
       finalizing.current = false;
     } catch (err) {
@@ -149,9 +152,9 @@ export function CrashRoom() {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ sessionId: session.sessionId, roundId: round.roundId }),
       });
-      const data = (await response.json()) as CashoutResult;
+      const data = (await response.json()) as CashoutResult & { error?: string };
       if (!response.ok) {
-        setError('error' in data ? String((data as unknown as { error?: string }).error) : 'Cashout failed.');
+        setError(data.error ?? 'Cashout failed.');
         return;
       }
       handleSettlement(data);
@@ -169,17 +172,18 @@ export function CrashRoom() {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ sessionId: session.sessionId, roundId: round.roundId }),
       });
-      const data = (await response.json()) as CashoutResult;
+      const data = (await response.json()) as CashoutResult & { error?: string };
       if (response.ok) handleSettlement(data);
     } catch {
-      // ignore; next tick will retry
       finalizing.current = false;
     }
   }, [session, round, phase]);
 
   const handleSettlement = useCallback(
     (result: CashoutResult) => {
-      const finalMultiplier = result.busted ? result.crashPoint : result.cashoutMultiplier ?? result.crashPoint;
+      const finalMultiplier = result.busted
+        ? result.crashPoint
+        : (result.cashoutMultiplier ?? result.crashPoint);
       setLiveMultiplier(finalMultiplier);
       setLastResult(result);
       setPhase('crashed');
@@ -187,16 +191,12 @@ export function CrashRoom() {
       const payout = BigInt(result.payoutCC);
       if (payout > 0n) credit(payout);
 
-      const net = payout - activeBetCC;
-      const historyItem: HistoryItem = {
+      const historyItem: HistoryStripItem = {
         roundId: result.roundId,
         multiplier: result.crashPoint,
         busted: result.busted,
-        payoutCC: payout,
-        netCC: net,
-        endedAt: Date.now(),
       };
-      setHistory((prev) => [historyItem, ...prev].slice(0, 30));
+      setHistory((prev) => [historyItem, ...prev].slice(0, 60));
 
       recordHistory({
         roundId: result.roundId,
@@ -213,15 +213,16 @@ export function CrashRoom() {
         endedAt: Date.now(),
       });
 
-      const t = setTimeout(() => {
+      if (transitionTimer.current !== null) clearTimeout(transitionTimer.current);
+      transitionTimer.current = setTimeout(() => {
         setPhase('idle');
         setRound(null);
         setActiveBetCC(0n);
         setActiveAutoCashout(null);
+        setElapsedSec(0);
         setLiveMultiplier(1.0);
         finalizing.current = false;
-      }, 2400);
-      return () => clearTimeout(t);
+      }, 2800);
     },
     [activeBetCC, credit, recordHistory, session, round],
   );
@@ -232,11 +233,8 @@ export function CrashRoom() {
     const tick = () => {
       const elapsed = (Date.now() - round.startedAt) / 1000;
       const m = multiplierAt(elapsed);
+      setElapsedSec(elapsed);
       setLiveMultiplier(m);
-
-      // Soft auto-finalize when no cashout and multiplier seems unreasonable.
-      // The server holds the actual crashPoint; we just nudge it to reveal once
-      // we have visibly run past a safety horizon (60s ≈ 36×).
       if (elapsed > 60) {
         void finalizeIfDue();
         return;
@@ -249,26 +247,12 @@ export function CrashRoom() {
     };
   }, [phase, round, finalizeIfDue]);
 
-  // Auto-cashout enforcement: when liveMultiplier crosses the target, call cashout.
   useEffect(() => {
     if (phase !== 'running' || activeAutoCashout === null) return;
     if (liveMultiplier >= activeAutoCashout) {
       void cashout();
     }
   }, [phase, liveMultiplier, activeAutoCashout, cashout]);
-
-  const phaseColor = useMemo(() => {
-    if (phase === 'crashed' && lastResult?.busted) return 'var(--color-system-red)';
-    if (phase === 'crashed' && !lastResult?.busted) return 'var(--color-system-green)';
-    if (phase === 'running') return 'var(--color-accent)';
-    return 'var(--color-label-secondary)';
-  }, [phase, lastResult]);
-
-  const winProjection = useMemo(() => {
-    if (activeBetCC === 0n || phase !== 'running') return null;
-    const win = (activeBetCC * BigInt(Math.round(liveMultiplier * 100))) / 100n;
-    return win;
-  }, [activeBetCC, liveMultiplier, phase]);
 
   return (
     <section className="space-y-6">
@@ -287,7 +271,7 @@ export function CrashRoom() {
           </Badge>
         }
         title="Crash"
-        description="Multiplier 1.00× → ∞. Patlamadan çekil, kazancın CC olarak hesabına yazılır."
+        description="Roket havalanır, multiplier büyür. Patlamadan çekilirsen kazanırsın."
         actions={
           session !== null && (
             <details className="rounded-[--radius-md] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-secondary)] px-3 py-2 text-xs">
@@ -310,274 +294,200 @@ export function CrashRoom() {
         }
       />
 
-      <div className="grid gap-6 lg:grid-cols-[1fr_320px]">
-        <Card variant="glass" radius="xl" padding="none" className="overflow-hidden">
-          <MultiplierDisplay
+      <Card variant="solid" padding="md" radius="lg">
+        <div className="mb-2 flex items-center justify-between gap-3">
+          <Text variant="caption" as="span" className="uppercase tracking-wider">
+            Son round'lar
+          </Text>
+          <Text variant="caption" as="span">
+            {history.length}
+          </Text>
+        </div>
+        <HistoryStrip rounds={history} />
+      </Card>
+
+      <Card variant="glass" radius="xl" padding="none" className="relative overflow-hidden">
+        <div className="relative aspect-[16/9] w-full overflow-hidden bg-[color:var(--color-surface-tertiary)]">
+          <CrashChart
+            elapsedSec={elapsedSec}
+            multiplier={liveMultiplier}
+            phase={phase}
+            crashPoint={phase === 'crashed' ? (lastResult?.crashPoint ?? null) : null}
+            autoCashout={phase === 'running' ? activeAutoCashout : null}
+          />
+          <MultiplierOverlay
             phase={phase}
             multiplier={liveMultiplier}
-            color={phaseColor}
-            lastResult={lastResult}
-            winProjection={winProjection}
             activeBetCC={activeBetCC}
+            lastResult={lastResult}
           />
+        </div>
 
-          <div className="grid grid-cols-1 gap-3 border-t border-[color:var(--color-separator)] bg-[color:var(--color-surface-tertiary)]/50 p-4 md:grid-cols-[1fr_1fr_auto]">
-            <FieldBet
-              label="Bahis"
-              suffix="CC"
-              value={betInput}
-              onChange={setBetInput}
-              disabled={phase !== 'idle'}
-              quickFractions={['/2', '×2', 'max']}
-              onQuick={(action) => {
-                const current = parsedBet ?? 0n;
-                if (action === '/2') setBetInput((current / 2n).toString());
-                else if (action === '×2') {
-                  const candidate = current === 0n ? 100n : current * 2n;
-                  setBetInput((candidate > balance ? balance : candidate).toString());
-                } else if (action === 'max') setBetInput(balance.toString());
-              }}
-            />
-            <FieldBet
-              label="Otomatik çekiş"
-              suffix="×"
-              value={autoCashoutInput}
-              onChange={setAutoCashoutInput}
-              disabled={phase !== 'idle'}
-              quickFractions={['1.5', '2', '5', '10']}
-              onQuick={(action) => setAutoCashoutInput(action)}
-            />
-            {phase === 'idle' ? (
-              <Button
-                size="xl"
-                onClick={startRound}
-                disabled={session === null}
-                leftIcon={<Sparkles className="h-4 w-4" aria-hidden />}
-                className="md:self-end"
-              >
-                Bahsi yerleştir
-              </Button>
-            ) : phase === 'running' ? (
-              <Button
-                size="xl"
-                variant="danger"
-                onClick={cashout}
-                leftIcon={<TrendingUp className="h-4 w-4" aria-hidden />}
-                className="md:self-end"
-              >
-                Çekil · {liveMultiplier.toFixed(2)}×
-              </Button>
-            ) : (
-              <Button size="xl" variant="secondary" disabled className="md:self-end">
-                {lastResult?.busted ? 'Patladı' : 'Bitti'}
-              </Button>
-            )}
+        <BetPanel
+          phase={phase}
+          betInput={betInput}
+          autoCashoutInput={autoCashoutInput}
+          onBetChange={setBetInput}
+          onAutoCashoutChange={setAutoCashoutInput}
+          onStart={startRound}
+          onCashout={cashout}
+          liveMultiplier={liveMultiplier}
+          activeBetCC={activeBetCC}
+          balance={balance}
+          sessionReady={session !== null}
+        />
+
+        {error !== null && (
+          <div className="border-t border-[color:var(--color-system-red)]/40 bg-[color:var(--color-system-red)]/10 px-4 py-2 text-center text-sm text-[color:var(--color-system-red)]">
+            {error}
           </div>
+        )}
+      </Card>
 
-          {error !== null && (
-            <div className="border-t border-[color:var(--color-system-red)]/40 bg-[color:var(--color-system-red)]/10 px-4 py-2 text-center text-sm text-[color:var(--color-system-red)]">
-              {error}
-            </div>
-          )}
-        </Card>
-
-        <Card variant="solid" padding="md" radius="lg">
-          <div className="mb-3 flex items-center justify-between">
-            <Heading level="headline" as="h3">
-              Son round'lar
-            </Heading>
-            <Text variant="caption" as="span">
-              {history.length}
-            </Text>
-          </div>
-          {history.length === 0 ? (
-            <Text variant="footnote" className="py-6 text-center">
-              Henüz round yok.
-            </Text>
-          ) : (
-            <ul className="space-y-2">
-              {history.map((h) => (
-                <HistoryRow key={h.roundId} item={h} />
-              ))}
-            </ul>
-          )}
-        </Card>
-      </div>
+      <StatsRow history={history} balance={balance} />
     </section>
   );
 }
 
-function MultiplierDisplay({
+function MultiplierOverlay({
   phase,
   multiplier,
-  color,
-  lastResult,
-  winProjection,
   activeBetCC,
+  lastResult,
 }: {
   phase: Phase;
   multiplier: number;
-  color: string;
-  lastResult: CashoutResult | null;
-  winProjection: bigint | null;
   activeBetCC: bigint;
+  lastResult: CashoutResult | null;
 }) {
+  const color =
+    phase === 'crashed' && lastResult?.busted
+      ? 'var(--color-system-red)'
+      : phase === 'crashed' && !lastResult?.busted
+        ? 'var(--color-system-green)'
+        : phase === 'running'
+          ? 'var(--color-label-primary)'
+          : 'var(--color-label-secondary)';
+
   const label =
     phase === 'crashed' && lastResult?.busted
       ? 'PATLADI'
       : phase === 'crashed' && !lastResult?.busted
-        ? `ÇEKİLDİN @ ${lastResult?.cashoutMultiplier?.toFixed(2)}×`
+        ? `ÇEKILDIN · ${lastResult?.cashoutMultiplier?.toFixed(2)}×`
         : phase === 'running'
           ? 'AKTIVE'
-          : 'HAZIR';
+          : 'BEKLEMEDE';
+
+  const win =
+    activeBetCC === 0n
+      ? null
+      : (activeBetCC * BigInt(Math.round(multiplier * 100))) / 100n;
 
   return (
-    <div
-      className={cn(
-        'relative flex h-[360px] flex-col items-center justify-center overflow-hidden',
-        phase === 'crashed' && lastResult?.busted && 'animate-pulse',
-      )}
-      style={{
-        background: `radial-gradient(circle at 50% 50%, ${color}22, transparent 70%), var(--color-surface-tertiary)`,
-      }}
-    >
-      <Text variant="caption" as="span" className="uppercase tracking-[0.3em]" style={{ color }}>
-        {label}
-      </Text>
+    <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
       <div
-        className="font-bold tabular-nums"
+        className={cn(
+          'text-[11px] font-semibold uppercase tracking-[0.3em] transition-colors',
+          phase === 'crashed' && lastResult?.busted && 'animate-pulse',
+        )}
+        style={{ color }}
+      >
+        {label}
+      </div>
+      <div
+        className="mt-1 font-bold tabular-nums"
         style={{
-          fontSize: 'clamp(64px, 14vw, 144px)',
+          fontSize: 'clamp(72px, 12vw, 160px)',
           lineHeight: 1,
           color,
-          textShadow: `0 0 64px ${color}66`,
+          textShadow: `0 0 80px ${color === 'var(--color-label-primary)' ? 'var(--color-accent)' : color}66`,
         }}
       >
         {multiplier.toFixed(2)}×
       </div>
-      {phase === 'running' && activeBetCC > 0n && winProjection !== null && (
-        <Text variant="footnote" className="mt-4 text-[color:var(--color-label-secondary)]">
-          {formatCC(activeBetCC)} CC · şu an{' '}
-          <span className="font-semibold text-[color:var(--color-label-primary)]">
-            {formatCC(winProjection)} CC
+      {phase === 'running' && activeBetCC > 0n && win !== null && (
+        <div className="mt-3 rounded-[--radius-sm] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-elevated)] px-3 py-1.5 text-[12px] backdrop-blur">
+          <span className="text-[color:var(--color-label-tertiary)]">Bahis</span>{' '}
+          <span className="font-medium text-[color:var(--color-label-primary)]">
+            {formatCC(activeBetCC)} CC
           </span>
-        </Text>
+          <span className="mx-2 text-[color:var(--color-label-tertiary)]">·</span>
+          <span className="text-[color:var(--color-label-tertiary)]">Şu an</span>{' '}
+          <span className="font-semibold text-[color:var(--color-system-green)]">
+            {formatCC(win)} CC
+          </span>
+        </div>
       )}
-      {phase === 'crashed' && lastResult !== null && !lastResult.busted && (
-        <Text variant="footnote" className="mt-4 text-[color:var(--color-system-green)]">
-          +{formatCC(BigInt(lastResult.payoutCC) - activeBetCC)} CC
-        </Text>
-      )}
-      {phase === 'crashed' && lastResult !== null && lastResult.busted && (
-        <Text variant="footnote" className="mt-4 text-[color:var(--color-system-red)]">
-          −{formatCC(activeBetCC)} CC
-        </Text>
+      {phase === 'crashed' && lastResult !== null && (
+        <div className="mt-3 text-[14px] font-semibold tabular-nums" style={{ color }}>
+          {lastResult.busted
+            ? `−${formatCC(activeBetCC)} CC`
+            : `+${formatCC(BigInt(lastResult.payoutCC) - activeBetCC)} CC`}
+        </div>
       )}
     </div>
   );
 }
 
-function FieldBet({
-  label,
-  suffix,
-  value,
-  onChange,
-  disabled,
-  quickFractions,
-  onQuick,
-}: {
-  label: string;
-  suffix: string;
-  value: string;
-  onChange: (v: string) => void;
-  disabled: boolean;
-  quickFractions: readonly string[];
-  onQuick: (action: string) => void;
-}) {
+function StatsRow({ history, balance }: { history: HistoryStripItem[]; balance: bigint }) {
+  const stats = useMemo(() => {
+    const rounds = history.length;
+    const wins = history.filter((h) => !h.busted).length;
+    const losses = rounds - wins;
+    const winRate = rounds > 0 ? (wins / rounds) * 100 : 0;
+    const maxMultiplier = history.reduce((max, h) => Math.max(max, h.multiplier), 0);
+    return { rounds, wins, losses, winRate, maxMultiplier };
+  }, [history]);
+
   return (
-    <div className="space-y-2">
-      <label className="block text-[11px] font-semibold uppercase tracking-wider text-[color:var(--color-label-tertiary)]">
+    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <StatCard label="Bakiye" value={`${formatCC(balance)} CC`} accent />
+      <StatCard label="Round" value={stats.rounds.toString()} />
+      <StatCard
+        label="Kazanma oranı"
+        value={stats.rounds > 0 ? `${stats.winRate.toFixed(0)}%` : '—'}
+        accent={stats.winRate >= 50}
+      />
+      <StatCard
+        label="Bu seans en yüksek"
+        value={stats.maxMultiplier > 0 ? `${stats.maxMultiplier.toFixed(2)}×` : '—'}
+      />
+    </div>
+  );
+}
+
+function StatCard({ label, value, accent }: { label: string; value: string; accent?: boolean }) {
+  return (
+    <div className="rounded-[--radius-md] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-secondary)] px-4 py-3">
+      <div className="text-[11px] font-semibold uppercase tracking-wider text-[color:var(--color-label-tertiary)]">
         {label}
-      </label>
-      <div className="flex items-center gap-2 rounded-[--radius-sm] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-primary)] px-3 py-2">
-        <input
-          type="text"
-          inputMode="decimal"
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          disabled={disabled}
-          className="min-w-0 flex-1 bg-transparent text-[15px] tabular-nums outline-none disabled:opacity-50"
-        />
-        <span className="text-[12px] text-[color:var(--color-label-tertiary)]">{suffix}</span>
       </div>
-      <div className="flex gap-1.5">
-        {quickFractions.map((q) => (
-          <button
-            key={q}
-            type="button"
-            onClick={() => onQuick(q)}
-            disabled={disabled}
-            className="rounded-[--radius-xs] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-tertiary)] px-2 py-0.5 text-[11px] text-[color:var(--color-label-secondary)] transition hover:bg-[color:var(--color-surface-primary)] hover:text-[color:var(--color-label-primary)] disabled:opacity-40"
-          >
-            {q}
-          </button>
-        ))}
+      <div
+        className={cn(
+          'mt-1 text-[18px] font-semibold tabular-nums',
+          accent === true ? 'text-[color:var(--color-accent)]' : 'text-[color:var(--color-label-primary)]',
+        )}
+      >
+        {value}
       </div>
     </div>
   );
 }
 
-function HistoryRow({ item }: { item: HistoryItem }) {
-  const color = multiplierColor(item.multiplier);
-  return (
-    <li
-      className="flex items-center justify-between rounded-[--radius-sm] border bg-[color:var(--color-surface-tertiary)] px-3 py-2"
-      style={{ borderColor: `${color}33` }}
-    >
-      <span className="font-semibold tabular-nums" style={{ color }}>
-        {item.multiplier.toFixed(2)}×
-      </span>
-      <div className="text-right">
-        {item.busted ? (
-          <Text variant="footnote" as="span" className="text-[color:var(--color-system-red)]">
-            −{formatCC(item.netCC * -1n)} CC
-          </Text>
-        ) : (
-          <Text variant="footnote" as="span" className="text-[color:var(--color-system-green)]">
-            +{formatCC(item.netCC)} CC
-          </Text>
-        )}
-        <Text variant="caption" as="span" className="block tabular-nums">
-          {ccToUsd(item.payoutCC)}
-        </Text>
-      </div>
-    </li>
-  );
-}
-
-function multiplierColor(m: number): string {
-  if (m < 1.5) return '#ff3b30';
-  if (m < 2) return '#ff9500';
-  if (m < 5) return '#ffcc00';
-  if (m < 10) return '#34c759';
-  return '#0a84ff';
-}
-
-function parseBet(input: string): bigint | null {
-  const trimmed = input.trim();
-  if (trimmed === '') return null;
-  if (!/^\d+$/.test(trimmed)) return null;
+function parsePositiveBigInt(s: string): bigint | null {
+  const t = s.trim();
+  if (!/^\d+$/.test(t)) return null;
   try {
-    return BigInt(trimmed);
+    return BigInt(t);
   } catch {
     return null;
   }
 }
 
-function parseMultiplier(input: string): number | null {
-  const trimmed = input.trim();
-  if (trimmed === '') return null;
-  const v = parseFloat(trimmed);
+function parseMultiplier(s: string): number | null {
+  const t = s.trim();
+  if (t === '') return null;
+  const v = parseFloat(t);
   if (!Number.isFinite(v) || v < 1.01) return null;
   return Math.floor(v * 100) / 100;
 }
