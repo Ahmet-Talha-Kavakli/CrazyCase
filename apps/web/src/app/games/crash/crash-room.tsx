@@ -142,8 +142,10 @@ export function CrashRoom() {
 
   const countdownMs = useMemo(() => {
     if (snap === null) return 0;
-    if (snap.phase === 'betting') return snap.timings.bettingMs - (Date.now() - snap.phaseStartedAt);
-    if (snap.phase === 'crashed') return snap.timings.crashedMs - (Date.now() - snap.phaseStartedAt);
+    const bettingMs = snap.timings?.bettingMs ?? 7000;
+    const crashedMs = snap.timings?.crashedMs ?? 4000;
+    if (snap.phase === 'betting') return bettingMs - (Date.now() - snap.phaseStartedAt);
+    if (snap.phase === 'crashed') return crashedMs - (Date.now() - snap.phaseStartedAt);
     return 0;
   }, [snap, liveMultiplier]);
 
@@ -192,8 +194,9 @@ export function CrashRoom() {
         const data = (await response.json().catch(() => ({}))) as { error?: string };
         throw new Error(data.error ?? `Bahis reddedildi (${response.status})`);
       }
-      const data = (await response.json()) as { state: Snapshot };
-      setSnap(data.state);
+      // Next /state poll (≤600ms) brings the canonical snapshot; we don't
+      // splice the bet response into local state to avoid losing fields like
+      // `timings` that only the /state endpoint includes.
     } catch (err) {
       credit(bet);
       setError(err instanceof Error ? err.message : 'Bahis yerleştirilemedi.');
