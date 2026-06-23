@@ -1,29 +1,47 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ShieldCheck, Sparkles } from 'lucide-react';
-import Link from 'next/link';
-import { toast } from 'sonner';
+import Image from 'next/image';
 import type { RouletteColor } from '@crazycase/game-roulette';
-import { Card } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
-import { Avatar } from '@/components/ui/avatar';
 import { useWallet } from '@/lib/store';
-import { useRouletteStats } from '@/lib/roulette-stats';
-import { formatCC } from '@/lib/format';
+import { formatUsd } from '@/lib/format';
+import { getOrCreateRouletteIdentity, type RouletteIdentity } from '@/lib/roulette-identity';
 import {
-  getOrCreateRouletteIdentity,
-  type RouletteIdentity,
-} from '@/lib/roulette-identity';
+  sfxClick, sfxPlace, sfxWin, sfxLoss, sfxCountdown,
+  setMuted, unlockAudio,
+} from '@/lib/roulette-audio';
+import { crashWin, crashLoss, crashInfo, crashWarn } from '../crash/crash-toast';
+import { InventorySelectionProvider } from '@/lib/inventory-selection-context';
+import { CrashFX, type CrashFXHandle } from '../crash/crash-fx';
 import { RouletteWheel } from './roulette-wheel';
-import { HistoryStrip, type RouletteHistoryItem } from './history-strip';
-import { BetPanel, type BettorPreview, type MyBets } from './bet-panel';
-import { LiveBettorsPanel, type LiveBettor } from './live-bettors';
-import { StatsStrip } from './stats-strip';
-import { PersonalStats } from './personal-stats';
-import { RoundDetailModal } from './round-detail-modal';
+import { BetPanel, type BetMode, type ColorSlot } from './bet-panel';
+import type { LiveBettor, LiveBettorBet } from './live-bettors';
+import { HistoryStrip, type HistoryItem } from './history-strip';
 import type { Phase } from '@/lib/roulette-room';
-import { cn } from '@crazycase/ui/lib/cn';
+
+interface ServerBet {
+  color: RouletteColor;
+  betCC: string;
+  payoutCC: string;
+  mode: 'cc' | 'skin';
+  skinCount: number;
+  wonSkin: {
+    id: string;
+    inventoryId: string;
+    name: string;
+    imageUrl: string;
+    rarity: string;
+    priceCC: string;
+  } | null;
+}
+
+interface ServerBettor {
+  playerId: string;
+  username: string;
+  bets: ServerBet[];
+  totalBetCC: string;
+  totalPayoutCC: string;
+}
 
 interface Snapshot {
   roundId: number;
@@ -31,23 +49,120 @@ interface Snapshot {
   phaseStartedAt: number;
   serverSeedHash: string;
   nonce: number;
-  bettors: LiveBettor[];
+  bettors: ServerBettor[];
   winningSlot: number | null;
   winningColor: RouletteColor | null;
   revealedServerSeed: string | null;
-  history: {
-    roundId: number;
-    winningSlot: number;
-    winningColor: RouletteColor;
-    revealedServerSeed: string;
-    nonce: number;
-  }[];
-  timings: { bettingMs: number; spinningMs: number; resultMs: number };
+  history: { roundId: number; winningSlot: number; winningColor: RouletteColor }[];
+  timings: { bettingMs: number; spinningMs: number; resolvedMs: number };
+  potByColor: { red: string; black: string; green: string };
 }
 
-const POLL_INTERVAL_MS = 600;
-const BIG_WIN_THRESHOLD_CC = 1000n;
-const DEFAULT_TIMINGS = { bettingMs: 10_000, spinningMs: 5_000, resultMs: 4_000 } as const;
+const POLL_INTERVAL_MS = 250;
+const COLORS: readonly RouletteColor[] = ['red', 'green', 'black'] as const;
+const BIG_WIN_THRESHOLD_CC = 1_000n;
+
+/**
+ * Map server pool rarity (which can include knife/glove) onto the local
+ * inventory rarity enum (covert is the closest fit for the gold-tier slots).
+ */
+function mapPoolRarity(r: string): 'milspec' | 'restricted' | 'classified' | 'covert' {
+  switch (r) {
+    case 'milspec': return 'milspec';
+    case 'restricted': return 'restricted';
+    case 'classified': return 'classified';
+    case 'covert':
+    case 'knife':
+    case 'glove':
+      return 'covert';
+    default: return 'restricted';
+  }
+}
+
+// --- Bots (demo) -----------------------------------------------------------
+const BOT_NAMES = [
+  'mertcan', 'kekomercan', 'paydos_42', 'emirhan_ttv', 'burakcg', 'selen.csgo',
+  'tunaC4', 'zeynep_x', 'baris1903', 'cemo_clutch', 'ay$e', 'huseyin_no_scope',
+  'ahmet33', 'derya.gg', 'volkan_aim', 'feyza_kr',
+];
+
+function generateBots(roundId: number, phase: Phase, winningColor: RouletteColor | null): LiveBettor[] {
+  const rand = mulberry32(roundId);
+  const count = 6 + Math.floor(rand() * 7);
+  const usedNames = new Set<string>();
+  const out: LiveBettor[] = [];
+  for (let i = 0; i < count; i++) {
+    let nameIdx = Math.floor(rand() * BOT_NAMES.length);
+    let attempts = 0;
+    while (usedNames.has(BOT_NAMES[nameIdx]!) && attempts < BOT_NAMES.length) {
+      nameIdx = (nameIdx + 1) % BOT_NAMES.length;
+      attempts++;
+    }
+    const name = BOT_NAMES[nameIdx]!;
+    usedNames.add(name);
+
+    // Her bot 1-2 renge bahis koysun
+    const numBets = 1 + Math.floor(rand() * 2);
+    const usedColors = new Set<RouletteColor>();
+    const bets: LiveBettor['bets'] = [];
+    let totalBet = 0n;
+    let totalPay = 0n;
+    for (let b = 0; b < numBets; b++) {
+      const colorIdx = Math.floor(rand() * 3);
+      const color = COLORS[colorIdx]!;
+      if (usedColors.has(color)) continue;
+      usedColors.add(color);
+      const isSkin = rand() < 0.20;
+      const skinCount = isSkin ? 1 + Math.floor(rand() * 3) : 0;
+      const stake = BigInt([100, 300, 500, 1_000, 2_500, 5_000, 12_000][Math.floor(rand() * 7)]!);
+      let pay = 0n;
+      if ((phase === 'spinning' || phase === 'resolved') && color === winningColor) {
+        const mult = color === 'green' ? 14n : 2n;
+        pay = stake * mult;
+      }
+      bets.push({
+        color,
+        betCC: stake.toString(),
+        payoutCC: pay.toString(),
+        mode: isSkin ? 'skin' : 'cc',
+        skinCount,
+      });
+      totalBet += stake;
+      totalPay += pay;
+    }
+    if (bets.length === 0) continue;
+    out.push({
+      playerId: `bot-${roundId}-${i}`,
+      username: name,
+      bets,
+      totalBetCC: totalBet.toString(),
+      totalPayoutCC: totalPay.toString(),
+      level: 1 + Math.floor(rand() * 60),
+    });
+  }
+  return out;
+}
+
+function mulberry32(seed: number): () => number {
+  let a = seed | 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function defaultColorSlot(color: RouletteColor): ColorSlot {
+  return {
+    color,
+    activeBetCC: 0n,
+    pendingBet: false,
+    payoutCC: 0n,
+    won: false,
+  };
+}
 
 export function RouletteRoom() {
   const balanceCC = useWallet((s) => s.balanceCC);
@@ -55,523 +170,567 @@ export function RouletteRoom() {
   const debit = useWallet((s) => s.debit);
   const credit = useWallet((s) => s.credit);
   const recordWalletHistory = useWallet((s) => s.recordHistory);
-  const recordStat = useRouletteStats((s) => s.recordRound);
+  const inventory = useWallet((s) => s.inventory);
+  const setInventory = useWallet((s) => s.setInventory);
+  const addInventoryItem = useWallet((s) => s.addInventoryItem);
 
   const [identity, setIdentity] = useState<RouletteIdentity | null>(null);
   const [snap, setSnap] = useState<Snapshot | null>(null);
-  const [betInput, setBetInput] = useState('100');
-  const [error, setError] = useState<string | null>(null);
-  const [now, setNow] = useState(Date.now());
-  const [selectedRound, setSelectedRound] = useState<RouletteHistoryItem | null>(null);
-  const [modalOpen, setModalOpen] = useState(false);
+  const [mode, setMode] = useState<BetMode>('cc');
+  const [betInput, setBetInput] = useState('1.00');
+  const [slots, setSlots] = useState<Record<RouletteColor, ColorSlot>>({
+    red: defaultColorSlot('red'),
+    green: defaultColorSlot('green'),
+    black: defaultColorSlot('black'),
+  });
+  const [selectedSkinIds, setSelectedSkinIds] = useState<string[]>([]);
+  const [ping, setPing] = useState<number | undefined>(undefined);
 
   const lastSettledRoundId = useRef<number | null>(null);
+  const lastSyncedRoundId = useRef<number | null>(null);
+  const lastSeenPhaseRef = useRef<Phase | null>(null);
+  const lastCountdownSecRef = useRef<number>(-1);
   const announcedBigWins = useRef<Set<string>>(new Set());
+  const fxRef = useRef<CrashFXHandle | null>(null);
+  const wheelContainerRef = useRef<HTMLDivElement | null>(null);
 
+  // Bootstrap
   useEffect(() => {
     initialiseIfNeeded();
+    // Ses default açık — mute butonu yok
+    setMuted(false);
   }, [initialiseIfNeeded]);
 
   useEffect(() => {
     setIdentity(getOrCreateRouletteIdentity());
   }, []);
 
-  // Polling.
+  useEffect(() => {
+    const unlock = () => unlockAudio();
+    window.addEventListener('pointerdown', unlock, { once: true });
+    return () => window.removeEventListener('pointerdown', unlock);
+  }, []);
+
+  // Poll
   useEffect(() => {
     let cancelled = false;
     const fetchState = async () => {
+      const t0 = performance.now();
       try {
-        const response = await fetch('/api/games/roulette/state');
+        const response = await fetch('/api/games/roulette/state', { cache: 'no-store' });
         if (!response.ok) return;
         const data = (await response.json()) as Snapshot;
-        if (!cancelled) setSnap(data);
+        if (cancelled) return;
+        setSnap(data);
+        setPing(Math.round(performance.now() - t0));
       } catch {
         // transient
       }
     };
     void fetchState();
     const id = setInterval(fetchState, POLL_INTERVAL_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
+    return () => { cancelled = true; clearInterval(id); };
   }, []);
 
-  // 10Hz wall clock so countdowns refresh.
+  // My bets from server
+  const myBetsByColor = useMemo(() => {
+    const out = new Map<RouletteColor, ServerBet>();
+    if (snap === null || identity === null) return out;
+    const me = snap.bettors.find((b) => b.playerId === identity.playerId);
+    if (me === undefined) return out;
+    for (const b of me.bets) out.set(b.color, b);
+    return out;
+  }, [snap, identity]);
+
+  // Sync slots from server
   useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), 100);
-    return () => clearInterval(id);
-  }, []);
+    if (snap === null) return;
+    const roundChanged = lastSyncedRoundId.current !== snap.roundId;
+    lastSyncedRoundId.current = snap.roundId;
 
-  // Settle local wallet + stats once per finished round (result phase).
+    setSlots((prev) => {
+      const next: Record<RouletteColor, ColorSlot> = { ...prev };
+      for (const c of COLORS) {
+        const sb = myBetsByColor.get(c);
+        if (sb !== undefined) {
+          // Server bet'i var — slot ile sync et
+          next[c] = {
+            ...next[c],
+            activeBetCC: BigInt(sb.betCC),
+            payoutCC: BigInt(sb.payoutCC),
+            won: snap.winningColor === c && BigInt(sb.payoutCC) > 0n,
+            pendingBet: false,
+          };
+        } else if (roundChanged) {
+          // Yeni round başladı, server'da bu renge bahis yok → tam reset
+          next[c] = {
+            ...next[c],
+            activeBetCC: 0n,
+            payoutCC: 0n,
+            won: false,
+            pendingBet: false,
+          };
+        } else if (next[c].activeBetCC > 0n) {
+          // Aynı round, server'da bizim eski bahsi göremiyor (race condition?).
+          // Bizim bet POST'umuz cancel olduysa state temizlenmeli — ama pending değilse
+          // ve hala activeBetCC > 0n ise rollback yapma (server snap güncellenmemiş olabilir).
+          // Sadece bilgi: değişme bırak, sonraki snap'ta görülecek.
+        }
+      }
+      return next;
+    });
+  }, [snap, myBetsByColor]);
+
+  // Phase transitions
+  useEffect(() => {
+    if (snap === null) return;
+    const prev = lastSeenPhaseRef.current;
+    if (prev === snap.phase) return;
+    lastSeenPhaseRef.current = snap.phase;
+    if (prev === null) return;
+
+    if (snap.phase === 'spinning') {
+      // Wheel kendi sfxSpinStart'ı tetikliyor (RouletteWheel içinde)
+    }
+    if (snap.phase === 'resolved') {
+      // FX + settlement effect aşağıda
+    }
+  }, [snap?.phase]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Countdown ses (son 3 saniye betting)
+  useEffect(() => {
+    if (snap === null || snap.phase !== 'betting') {
+      lastCountdownSecRef.current = -1;
+      return;
+    }
+    const id = setInterval(() => {
+      const bettingMs = snap.timings.bettingMs;
+      const remaining = bettingMs - (Date.now() - snap.phaseStartedAt);
+      const sec = Math.ceil(remaining / 1000);
+      if (sec > 0 && sec <= 3 && sec !== lastCountdownSecRef.current) {
+        lastCountdownSecRef.current = sec;
+        sfxCountdown();
+      }
+    }, 120);
+    return () => clearInterval(id);
+  }, [snap?.phase, snap?.phaseStartedAt]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Settlement — resolved'da
   useEffect(() => {
     if (snap === null || identity === null) return;
-    if (snap.phase !== 'result' || snap.winningColor === null) return;
-    if (lastSettledRoundId.current === snap.roundId) return;
+    if (snap.phase !== 'resolved') return;
+    // Aynı round zaten settle edildiyse skip
+    if (lastSettledRoundId.current !== null && lastSettledRoundId.current >= snap.roundId) return;
+    // Skin-mode wins resolve async on the server (creditRandomSkinForPayout
+    // INSERT into user_inventory). Wait until every skin-mode winning bet has
+    // its `wonSkin` populated in the snapshot — otherwise the client misses
+    // the inventory credit and only ever fires once per round.
+    const pendingSkinWin = Array.from(myBetsByColor.values()).some(
+      (b) => b.mode === 'skin' && BigInt(b.payoutCC) > 0n && b.wonSkin === null,
+    );
+    if (pendingSkinWin) return;
     lastSettledRoundId.current = snap.roundId;
     announcedBigWins.current = new Set();
 
-    const me = snap.bettors.find((b) => b.playerId === identity.playerId);
-    if (me === undefined) return;
-
-    const totalBet = BigInt(me.totalBet);
-    const totalPayout = BigInt(me.totalPayout);
-    if (totalPayout > 0n) credit(totalPayout);
-
-    const winningStake = BigInt(
-      me.betsByColor[snap.winningColor],
-    );
-    const won = winningStake > 0n;
-    const colorsBet: RouletteColor[] = (['red', 'black', 'green'] as RouletteColor[]).filter(
-      (c) => BigInt(me.betsByColor[c]) > 0n,
-    );
-
-    recordStat({
-      roundId: snap.roundId,
-      totalBetCC: me.totalBet,
-      totalPayoutCC: me.totalPayout,
-      winningColor: snap.winningColor,
-      betColors: colorsBet,
-      won,
-      endedAt: Date.now(),
-    });
-
-    recordWalletHistory({
-      roundId: `roulette-${snap.roundId}`,
-      gameType: 'roulette',
-      caseName: 'Roulette',
-      wonSkinName: won
-        ? `${snap.winningColor.toUpperCase()} · slot ${snap.winningSlot}`
-        : `Kayıp · ${snap.winningColor.toUpperCase()} ${snap.winningSlot}`,
-      wonSkinRarity: won ? 'covert' : 'classified',
-      wonSkinPriceCC: me.totalPayout,
-      costCC: me.totalBet,
-      serverSeedHash: snap.serverSeedHash,
-      clientSeed: `round-${snap.roundId}`,
-      nonce: snap.nonce,
-      rngRaw: '',
-      endedAt: Date.now(),
-    });
-
-    if (totalPayout > totalBet) {
-      const net = totalPayout - totalBet;
-      toast.success(`Kazandın · ${snap.winningColor.toUpperCase()}`, {
-        description: `+${formatCC(net)} CC`,
-      });
-    } else if (totalBet > 0n) {
-      toast.error(`Kaybettin · ${snap.winningColor.toUpperCase()} ${snap.winningSlot}`, {
-        description: `−${formatCC(totalBet)} CC`,
+    let totalStake = 0n;
+    let totalPayout = 0n;
+    const myBets = Array.from(myBetsByColor.values());
+    for (const b of myBets) {
+      totalStake += BigInt(b.betCC);
+      totalPayout += BigInt(b.payoutCC);
+      if (BigInt(b.payoutCC) > 0n) {
+        if (b.mode === 'cc') {
+          credit(BigInt(b.payoutCC));
+        } else if (b.mode === 'skin' && b.wonSkin !== null) {
+          // Skin mode win: server already inserted the prize skin into DB;
+          // mirror it into the local inventory.
+          addInventoryItem({
+            instanceId: b.wonSkin.inventoryId,
+            skin: {
+              id: b.wonSkin.id,
+              weapon: b.wonSkin.name.split(' | ')[0] ?? '',
+              name: b.wonSkin.name.split(' | ')[1]?.split(' (')[0] ?? b.wonSkin.name,
+              rarity: mapPoolRarity(b.wonSkin.rarity),
+              exterior: 'FT',
+              priceCC: BigInt(b.wonSkin.priceCC),
+              imageUrl: b.wonSkin.imageUrl,
+            },
+            acquiredAt: Date.now(),
+            source: 'trade',
+          });
+        }
+      }
+      recordWalletHistory({
+        roundId: `roulette-${snap.roundId}-${b.color}`,
+        gameType: 'roulette',
+        caseName: 'Roulette',
+        wonSkinName: b.color === snap.winningColor
+          ? `${snap.winningColor!.toUpperCase()} kazandı`
+          : `${snap.winningColor!.toUpperCase()} · ${b.color} kaybı`,
+        wonSkinRarity: BigInt(b.payoutCC) > 0n ? 'covert' : 'classified',
+        wonSkinPriceCC: b.payoutCC,
+        costCC: b.betCC,
+        serverSeedHash: snap.serverSeedHash,
+        clientSeed: `round-${snap.roundId}`,
+        nonce: snap.nonce,
+        rngRaw: '',
+        endedAt: Date.now(),
       });
     }
-  }, [snap, identity, credit, recordStat, recordWalletHistory]);
 
-  // Live "big win" toasts for OTHER players during the result phase.
+    if (totalStake > 0n) {
+      const net = totalPayout - totalStake;
+      if (net > 0n) {
+        const mult = snap.winningColor === 'green' ? 14 : 2;
+        sfxWin(mult);
+        fxRef.current?.flashWin();
+        fxRef.current?.shakeScreen('soft');
+        const c = wheelContainerRef.current;
+        if (c !== null) {
+          const rect = c.getBoundingClientRect();
+          fxRef.current?.fireConfetti({
+            x: rect.width * 0.5,
+            y: rect.height * 0.5,
+            intensity: Math.min(2, 0.8 + mult * 0.15),
+          });
+          fxRef.current?.floatDelta({
+            text: `+${formatUsd(net)}`,
+            x: rect.width * 0.5,
+            y: rect.height * 0.3,
+            color: '#22a06b',
+          });
+        }
+        crashWin(`${snap.winningColor!.toUpperCase()} ${mult}× · +${formatUsd(net)}`, { duration: 3000 });
+      } else {
+        sfxLoss();
+        fxRef.current?.flashCrash();
+        fxRef.current?.shakeScreen('soft');
+        crashLoss(`${snap.winningColor!.toUpperCase()} geldi · −${formatUsd(totalStake)}`);
+      }
+    }
+
+    // Skin seçimini temizle (round bitti)
+    setSelectedSkinIds([]);
+  }, [snap, identity, credit, recordWalletHistory, myBetsByColor, addInventoryItem]);
+
+  // Big win toast for other bettors
   useEffect(() => {
     if (snap === null || identity === null) return;
-    if (snap.phase !== 'result' || snap.winningColor === null) return;
-
-    for (const bettor of snap.bettors) {
-      if (bettor.playerId === identity.playerId) continue;
-      if (!bettor.settled) continue;
-      const payout = BigInt(bettor.totalPayout);
-      const bet = BigInt(bettor.totalBet);
-      const net = payout - bet;
-      if (net < BIG_WIN_THRESHOLD_CC) continue;
-      const key = `${snap.roundId}-${bettor.playerId}`;
+    if (snap.phase !== 'resolved') return;
+    if (snap.winningColor === null) return;
+    for (const b of snap.bettors) {
+      if (b.playerId === identity.playerId) continue;
+      const key = `${snap.roundId}-${b.playerId}`;
       if (announcedBigWins.current.has(key)) continue;
+      const net = BigInt(b.totalPayoutCC) - BigInt(b.totalBetCC);
+      if (net < BIG_WIN_THRESHOLD_CC) continue;
       announcedBigWins.current.add(key);
-      toast(`${bettor.username} büyük kazandı · ${snap.winningColor.toUpperCase()}`, {
-        description: `+${formatCC(net)} CC`,
-      });
+      crashInfo(`${b.username} · +${formatUsd(net)}`);
     }
   }, [snap, identity]);
 
   const balance = BigInt(balanceCC);
-
-  const me = useMemo(() => {
-    if (snap === null || identity === null) return null;
-    return snap.bettors.find((b) => b.playerId === identity.playerId) ?? null;
-  }, [snap, identity]);
-
-  const myBets: MyBets = useMemo(() => {
-    if (me === null) return { red: 0n, black: 0n, green: 0n };
-    return {
-      red: BigInt(me.betsByColor.red),
-      black: BigInt(me.betsByColor.black),
-      green: BigInt(me.betsByColor.green),
-    };
-  }, [me]);
-
-  const totalByColor: Record<RouletteColor, bigint> = useMemo(() => {
-    const totals: Record<RouletteColor, bigint> = { red: 0n, black: 0n, green: 0n };
-    if (snap === null) return totals;
-    for (const b of snap.bettors) {
-      totals.red += BigInt(b.betsByColor.red);
-      totals.black += BigInt(b.betsByColor.black);
-      totals.green += BigInt(b.betsByColor.green);
-    }
-    return totals;
-  }, [snap]);
-
-  const previewByColor: Record<RouletteColor, BettorPreview[]> = useMemo(() => {
-    const out: Record<RouletteColor, BettorPreview[]> = { red: [], black: [], green: [] };
-    if (snap === null) return out;
-    for (const b of snap.bettors) {
-      (['red', 'black', 'green'] as RouletteColor[]).forEach((c) => {
-        const amt = BigInt(b.betsByColor[c]);
-        if (amt > 0n) {
-          out[c].push({ playerId: b.playerId, username: b.username, amountCC: amt });
-        }
-      });
-    }
-    (['red', 'black', 'green'] as RouletteColor[]).forEach((c) => {
-      out[c].sort((a, b) => (b.amountCC > a.amountCC ? 1 : -1));
-    });
-    return out;
-  }, [snap]);
-
-  const timings = snap?.timings ?? DEFAULT_TIMINGS;
-
   const phase: Phase = snap?.phase ?? 'betting';
-  const countdownMs = useMemo(() => {
-    if (snap === null) return 0;
-    const dur =
-      snap.phase === 'betting'
-        ? timings.bettingMs
-        : snap.phase === 'spinning'
-          ? timings.spinningMs
-          : timings.resultMs;
-    return dur - (now - snap.phaseStartedAt);
-  }, [snap, now, timings]);
+  const winningColor = snap?.winningColor ?? null;
+  const winningSlot = snap?.winningSlot ?? null;
 
-  const placeBet = useCallback(
-    async (color: RouletteColor) => {
-      if (snap === null || identity === null) return;
-      if (snap.phase !== 'betting') {
-        setError('Bahis dönemi kapalı.');
-        return;
-      }
-      const amount = parsePositiveBigInt(betInput);
-      if (amount === null) {
-        setError('Geçerli bir bahis miktarı gir.');
-        return;
-      }
-      if (amount < 10n) {
-        setError('En düşük bahis 10 CC.');
-        return;
-      }
-      if (amount > balance) {
-        setError('Yetersiz bakiye.');
-        return;
-      }
-      setError(null);
-      const ok = debit(amount);
-      if (!ok) {
-        setError('Bakiye çekilemedi.');
-        return;
-      }
-      try {
-        const response = await fetch('/api/games/roulette/bet', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            playerId: identity.playerId,
-            username: identity.username,
-            color,
-            amountCC: amount.toString(),
-          }),
-        });
-        if (!response.ok) {
-          const data = (await response.json().catch(() => ({}))) as { error?: string };
-          throw new Error(data.error ?? `Bahis reddedildi (${response.status})`);
-        }
-      } catch (err) {
-        credit(amount);
-        setError(err instanceof Error ? err.message : 'Bahis yerleştirilemedi.');
-      }
-    },
-    [snap, identity, betInput, balance, debit, credit],
-  );
+  // Bots + real
+  const allBettors = useMemo<LiveBettor[]>(() => {
+    if (snap === null) return [];
+    const realBettors: LiveBettor[] = snap.bettors.map((b) => ({
+      playerId: b.playerId,
+      username: b.username,
+      bets: b.bets,
+      totalBetCC: b.totalBetCC,
+      totalPayoutCC: b.totalPayoutCC,
+    }));
+    const bots = generateBots(snap.roundId, snap.phase, snap.winningColor);
+    return [...realBettors, ...bots];
+  }, [snap]);
 
-  const historyItems: RouletteHistoryItem[] = useMemo(() => {
+  const potByColor = useMemo<Record<RouletteColor, bigint>>(() => {
+    const out = {
+      red: snap !== null ? BigInt(snap.potByColor.red) : 0n,
+      green: snap !== null ? BigInt(snap.potByColor.green) : 0n,
+      black: snap !== null ? BigInt(snap.potByColor.black) : 0n,
+    };
+    // Bot pot'ları da ekle (sadece görsel istatistik için)
+    for (const b of allBettors) {
+      if (!b.playerId.startsWith('bot-')) continue;
+      for (const bet of b.bets) {
+        out[bet.color] += BigInt(bet.betCC);
+      }
+    }
+    return out;
+  }, [snap, allBettors]);
+
+  const totalPotCC = potByColor.red + potByColor.green + potByColor.black;
+
+  const historyItems: HistoryItem[] = useMemo(() => {
     if (snap === null) return [];
     return snap.history.map((h) => ({
       roundId: h.roundId,
       winningSlot: h.winningSlot,
       winningColor: h.winningColor,
-      revealedServerSeed: h.revealedServerSeed,
-      serverSeedHash: snap.roundId === h.roundId ? snap.serverSeedHash : undefined,
-      nonce: h.nonce,
     }));
   }, [snap]);
 
-  const onHistorySelect = useCallback(
-    (item: RouletteHistoryItem) => {
-      // History entries already carry revealedServerSeed and nonce. We attach
-      // serverSeedHash if it's still in the snapshot (i.e. the same round).
-      const hash =
-        snap !== null && snap.roundId === item.roundId ? snap.serverSeedHash : item.serverSeedHash;
-      setSelectedRound({ ...item, ...(hash !== undefined ? { serverSeedHash: hash } : {}) });
-      setModalOpen(true);
-    },
-    [snap],
-  );
+  // Skin selection
+  const selectedSkinValueCC = useMemo(() => {
+    const ids = new Set(selectedSkinIds);
+    return inventory
+      .filter((it) => ids.has(it.instanceId))
+      .reduce((sum, it) => sum + it.skin.priceCC, 0n);
+  }, [inventory, selectedSkinIds]);
 
-  const totalPotCC = useMemo(
-    () => totalByColor.red + totalByColor.black + totalByColor.green,
-    [totalByColor],
-  );
+  const setSlotPending = useCallback((color: RouletteColor, pending: boolean) => {
+    setSlots((prev) => ({ ...prev, [color]: { ...prev[color], pendingBet: pending } }));
+  }, []);
 
-  const lastHistory = snap?.history[0] ?? null;
+  const placeBet = useCallback(async (color: RouletteColor) => {
+    if (snap === null || identity === null) return;
+    if (snap.phase !== 'betting') {
+      crashWarn('Bahis penceresi kapalı');
+      return;
+    }
+    // Round bittikten sonra placeBet butonu hala render edilmiş olabilir.
+    // Bu round phase=betting değilse erken çık.
+    const remainingMs = snap.timings.bettingMs - (Date.now() - snap.phaseStartedAt);
+    if (remainingMs < 250) {
+      // Son 250ms — server zaten spinning'e geçmiş olabilir; sadece minik bir grace var.
+      crashWarn('Bahis penceresi kapanıyor — sonraki round');
+      return;
+    }
+
+    // Önce validate — sonra optimistic update
+    const isSkinMode = mode === 'skin';
+    // Skin mode: tek kaynak skin pattern. İlk seçili instanceId'yi stake olarak gönder.
+    const sourceInventoryId = isSkinMode ? (selectedSkinIds[0] ?? null) : null;
+    const sourceSkinValueCC = isSkinMode && sourceInventoryId !== null
+      ? (inventory.find((it) => it.instanceId === sourceInventoryId)?.skin.priceCC ?? 0n)
+      : 0n;
+    const bet = isSkinMode ? sourceSkinValueCC : (parseUsdInput(betInput) ?? 0n);
+
+    if (bet < 10n) { crashWarn('Minimum bahis $0.10'); return; }
+    if (!isSkinMode && bet > balance) { crashLoss('Bakiye yetersiz'); return; }
+    if (isSkinMode && sourceInventoryId === null) {
+      crashWarn('Envanterden bir skin seç');
+      return;
+    }
+
+    // Functional check + optimistic update: pending guard ve activeBetCC'yi
+    // hemen set et — UI "BAHİS KONDU $0" göstermesin
+    let canProceed = true;
+    setSlots((prev) => {
+      const slot = prev[color];
+      if (slot.activeBetCC > 0n || slot.pendingBet) {
+        canProceed = false;
+        return prev;
+      }
+      return {
+        ...prev,
+        [color]: { ...slot, pendingBet: true, activeBetCC: bet },
+      };
+    });
+    if (!canProceed) {
+      crashWarn(`${color === 'red' ? 'Kırmızı' : color === 'green' ? 'Yeşil' : 'Siyah'} zaten bahis aldı`);
+      return;
+    }
+
+    if (!isSkinMode) {
+      const ok = debit(bet);
+      if (!ok) {
+        // Bakiyeden düşülemedi — optimistic update'i geri al
+        setSlots((prev) => ({
+          ...prev,
+          [color]: { ...prev[color], pendingBet: false, activeBetCC: 0n },
+        }));
+        crashLoss('Bakiyeden düşülemedi'); return;
+      }
+    }
+
+    sfxPlace();
+
+    try {
+      const body = isSkinMode
+        ? {
+            color, mode: 'skin' as const, sourceInventoryId: sourceInventoryId!,
+            clientPlayerId: identity.playerId, clientUsername: identity.username,
+          }
+        : {
+            color, mode: 'cc' as const, betCC: bet.toString(),
+            clientPlayerId: identity.playerId, clientUsername: identity.username,
+          };
+      const response = await fetch('/api/games/roulette/bet', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (!response.ok) {
+        const data = (await response.json().catch(() => ({}))) as { error?: string };
+        throw new Error(data.error ?? `Bahis reddedildi (${response.status})`);
+      }
+      // Skin mode: server already DELETEd the source inventory row. Drop it
+      // locally so the sidebar updates immediately.
+      if (isSkinMode && sourceInventoryId !== null) {
+        setInventory(inventory.filter((it) => it.instanceId !== sourceInventoryId));
+        setSelectedSkinIds([]);
+      }
+      void fetch('/api/games/roulette/state', { cache: 'no-store' })
+        .then((r) => r.ok ? r.json() : null)
+        .then((d) => { if (d) setSnap(d); })
+        .catch(() => {});
+    } catch (err) {
+      if (!isSkinMode) credit(bet);
+      // Optimistic update'i tamamen geri al
+      setSlots((prev) => ({
+        ...prev,
+        [color]: { ...prev[color], pendingBet: false, activeBetCC: 0n },
+      }));
+      crashLoss(err instanceof Error ? err.message : 'Bahis koyulamadı');
+    }
+  }, [snap, identity, slots, mode, balance, debit, credit, selectedSkinValueCC, selectedSkinIds, betInput, setSlotPending, inventory, setInventory]);
+
+  const anyBetActive = COLORS.some((c) => slots[c].activeBetCC > 0n || slots[c].pendingBet);
+
+  // Renk başına bahisçi listesi — BetPanel'de her color button'un altına gösterilecek
+  const bettorsByColor = useMemo<Record<RouletteColor, { bettor: LiveBettor; bet: LiveBettorBet }[]>>(() => {
+    const out: Record<RouletteColor, { bettor: LiveBettor; bet: LiveBettorBet }[]> = {
+      red: [], green: [], black: [],
+    };
+    for (const b of allBettors) {
+      for (const cb of b.bets) {
+        out[cb.color].push({ bettor: b, bet: cb });
+      }
+    }
+    const myId = identity?.playerId ?? null;
+    for (const c of COLORS) {
+      out[c].sort((a, b) => {
+        const aMe = a.bettor.playerId === myId ? 1 : 0;
+        const bMe = b.bettor.playerId === myId ? 1 : 0;
+        if (aMe !== bMe) return bMe - aMe;
+        return BigInt(b.bet.betCC) > BigInt(a.bet.betCC) ? 1 : -1;
+      });
+    }
+    return out;
+  }, [allBettors, identity]);
 
   return (
-    <section className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <Link
-          href="/"
-          className="inline-flex items-center gap-1 text-sm text-[color:var(--color-label-secondary)] hover:text-[color:var(--color-label-primary)]"
+    <InventorySelectionProvider
+      value={{
+        selectedIds: selectedSkinIds,
+        onSelectionChange: (ids) => setSelectedSkinIds(ids.slice(0, 1)),
+        // Skin mode: don't lock the sidebar after the first bet — the player
+        // may want to back a different colour on the same wheel spin, which
+        // requires picking a fresh source skin.
+        disabled: mode !== 'skin' || phase !== 'betting',
+      }}
+    >
+      <div className="flex min-w-0 flex-1 flex-col gap-[14px] p-[8px_24px_28px]">
+        <section
+          className="relative flex min-h-[180px] items-end overflow-hidden rounded-2xl border px-6 py-5 sm:px-7"
+          style={{
+            borderColor: 'rgba(255,255,255,0.06)',
+            background: '#13161c',
+          }}
         >
-          <ChevronLeft className="h-4 w-4" aria-hidden />
-          Tüm oyunlar
-        </Link>
-        <div className="flex items-center gap-2">
-          <Badge size="sm" tone="accent">
-            Roulette · Multiplayer · Beta
-          </Badge>
-          {snap !== null && (
-            <details className="rounded-[--radius-md] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-secondary)] px-3 py-1.5 text-xs">
-              <summary className="flex cursor-pointer items-center gap-1.5 text-[color:var(--color-label-secondary)]">
-                <ShieldCheck className="h-3.5 w-3.5 text-[color:var(--color-accent)]" aria-hidden />
-                Provably Fair
-              </summary>
-              <dl className="mt-2 space-y-1 font-mono text-[10px] text-[color:var(--color-label-secondary)]">
-                <div>
-                  <dt className="inline text-[color:var(--color-label-tertiary)]">Round:</dt>{' '}
-                  <dd className="inline tabular-nums">#{snap.roundId}</dd>
-                </div>
-                <div>
-                  <dt className="inline text-[color:var(--color-label-tertiary)]">Hash:</dt>{' '}
-                  <dd className="inline break-all">{snap.serverSeedHash}</dd>
-                </div>
-                {snap.revealedServerSeed !== null && (
-                  <div>
-                    <dt className="inline text-[color:var(--color-label-tertiary)]">Reveal:</dt>{' '}
-                    <dd className="inline break-all">{snap.revealedServerSeed}</dd>
-                  </div>
-                )}
-              </dl>
-            </details>
-          )}
-        </div>
-      </div>
-
-      <Card variant="solid" padding="sm" radius="md">
-        <HistoryStrip rounds={historyItems} onSelect={onHistorySelect} />
-      </Card>
-
-      <StatsStrip
-        roundId={snap?.roundId ?? 0}
-        activePlayers={snap?.bettors.length ?? 0}
-        totalPotCC={totalPotCC}
-        lastColor={lastHistory?.winningColor ?? null}
-        lastSlot={lastHistory?.winningSlot ?? null}
-      />
-
-      <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
-        <Card variant="glass" padding="none" radius="xl" className="flex flex-col overflow-hidden">
-          <div className="relative h-[260px] w-full overflow-hidden sm:h-[300px]">
-            <RouletteWheel
-              phase={phase}
-              winningSlot={snap?.winningSlot ?? null}
-              spinDurationMs={timings.spinningMs}
-              roundId={snap?.roundId ?? 0}
-            />
-            <WheelOverlay
-              phase={phase}
-              winningColor={snap?.winningColor ?? null}
-              winningSlot={snap?.winningSlot ?? null}
-              countdownMs={countdownMs}
-              bettorsCount={snap?.bettors.length ?? 0}
-              myTotalBet={myBets.red + myBets.black + myBets.green}
-              myPayout={me !== null ? BigInt(me.totalPayout) : 0n}
-            />
-          </div>
-
-          <BetPanel
-            phase={phase}
-            countdownMs={countdownMs}
-            betInput={betInput}
-            onBetChange={setBetInput}
-            onBet={placeBet}
-            balance={balance}
-            myBets={myBets}
-            previewByColor={previewByColor}
-            totalByColor={totalByColor}
-            sessionReady={snap !== null && identity !== null}
+          <Image
+            src="/scenes/roulette-hero.jpg"
+            alt=""
+            aria-hidden
+            fill
+            priority
+            sizes="(max-width: 1280px) 100vw, 1180px"
+            className="object-cover"
+            style={{ opacity: 0.55, objectPosition: 'right center' }}
           />
-
-          {error !== null && (
-            <div className="border-t border-[color:var(--color-system-red)]/40 bg-[color:var(--color-system-red)]/10 px-4 py-2 text-center text-sm text-[color:var(--color-system-red)]">
-              {error}
+          <div
+            className="pointer-events-none absolute inset-0"
+            style={{
+              background:
+                'linear-gradient(90deg, rgba(11,13,18,0.96) 0%, rgba(11,13,18,0.82) 35%, rgba(11,13,18,0.45) 65%, rgba(11,13,18,0.2) 100%)',
+            }}
+          />
+          <div className="relative z-[1] flex flex-col gap-2">
+            <div
+              className="inline-flex w-fit items-center gap-2 rounded-full border px-3 py-0.5 text-[10px] font-bold uppercase tracking-widest"
+              style={{
+                borderColor: 'rgba(244,63,94,0.45)',
+                color: '#fb7185',
+                background: 'rgba(244,63,94,0.10)',
+              }}
+            >
+              R · B · ⭐ · 14× ödül
             </div>
-          )}
-        </Card>
+            <h1
+              className="uppercase leading-none"
+              style={{
+                fontFamily: 'var(--font-display), system-ui, sans-serif',
+                fontSize: 56,
+                fontWeight: 700,
+                letterSpacing: '0.01em',
+                color: 'rgba(255,255,255,0.96)',
+                margin: 0,
+              }}
+            >
+              Roulette
+            </h1>
+            <p className="max-w-[480px] text-[13px]" style={{ color: 'rgba(255,255,255,0.65)' }}>
+              Renk seç, çark dönsün. Kırmızı/Siyah 2×, yıldız 14×. Provably Fair.
+            </p>
+          </div>
+        </section>
+        <HistoryStrip rounds={historyItems} />
 
-        <LiveBettorsPanel
-          bettors={snap?.bettors ?? []}
+        <div ref={wheelContainerRef} className="relative">
+          <RouletteWheel
+            phase={phase}
+            winningSlot={winningSlot}
+            phaseStartedAt={snap?.phaseStartedAt ?? Date.now()}
+            spinningDurationMs={snap?.timings.spinningMs ?? 8000}
+            bettingDurationMs={snap?.timings.bettingMs ?? 10000}
+            resolvedDurationMs={snap?.timings.resolvedMs ?? 3000}
+            ping={ping}
+            highlightColor={null}
+          />
+          <CrashFX containerRef={wheelContainerRef} handleRef={fxRef} />
+        </div>
+
+        <BetPanel
+          phase={phase}
+          winningColor={winningColor}
+          balance={balance}
+          mode={mode}
+          onModeChange={(m) => { sfxClick(); setMode(m); }}
+          betInput={betInput}
+          onBetInputChange={setBetInput}
+          selectedSkinCount={selectedSkinIds.length}
+          selectedSkinValueCC={selectedSkinValueCC}
+          onClearSkinSelection={() => setSelectedSkinIds([])}
+          slots={slots}
+          onPlaceBet={placeBet}
+          sessionReady={snap !== null && identity !== null}
+          bettorsByColor={bettorsByColor}
           myPlayerId={identity?.playerId ?? null}
-          winningColor={phase !== 'betting' ? (snap?.winningColor ?? null) : null}
-          className="max-h-[520px]"
+          totalPotCC={totalPotCC}
+          totalBettorsCount={allBettors.length}
+          isRoundActive={phase !== 'resolved'}
         />
       </div>
-
-      <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
-        <PersonalStats />
-        <YouCard identity={identity} balance={balance} />
-      </div>
-
-      <RoundDetailModal
-        open={modalOpen}
-        onOpenChange={setModalOpen}
-        round={
-          selectedRound === null
-            ? null
-            : {
-                roundId: selectedRound.roundId,
-                winningSlot: selectedRound.winningSlot,
-                winningColor: selectedRound.winningColor,
-                revealedServerSeed: selectedRound.revealedServerSeed,
-                serverSeedHash: selectedRound.serverSeedHash,
-                nonce: selectedRound.nonce,
-              }
-        }
-      />
-    </section>
+    </InventorySelectionProvider>
   );
 }
 
-function YouCard({
-  identity,
-  balance,
-}: {
-  identity: RouletteIdentity | null;
-  balance: bigint;
-}) {
-  if (identity === null) return null;
-  return (
-    <Card variant="solid" padding="md" radius="lg" className="flex items-center gap-3">
-      <Avatar seed={identity.playerId} name={identity.username} size={48} ring="accent" />
-      <div className="min-w-0 flex-1">
-        <div className="text-[15px] font-semibold text-[color:var(--color-label-primary)]">
-          {identity.username}
-        </div>
-        <div className="text-[12px] text-[color:var(--color-label-secondary)]">
-          <Sparkles className="mr-1 inline h-3 w-3 text-[color:var(--color-accent)]" aria-hidden />
-          Free Play oturumu
-        </div>
-      </div>
-      <div className="text-right">
-        <div className="text-[10px] font-semibold uppercase tracking-wider text-[color:var(--color-label-tertiary)]">
-          Bakiye
-        </div>
-        <div className="text-[15px] font-semibold tabular-nums text-[color:var(--color-label-primary)]">
-          {formatCC(balance)} CC
-        </div>
-      </div>
-    </Card>
-  );
-}
-
-function WheelOverlay({
-  phase,
-  winningColor,
-  winningSlot,
-  countdownMs,
-  bettorsCount,
-  myTotalBet,
-  myPayout,
-}: {
-  phase: Phase;
-  winningColor: RouletteColor | null;
-  winningSlot: number | null;
-  countdownMs: number;
-  bettorsCount: number;
-  myTotalBet: bigint;
-  myPayout: bigint;
-}) {
-  const seconds = Math.max(0, Math.ceil(countdownMs / 1000));
-
-  if (phase === 'betting') {
-    return (
-      <div className="pointer-events-none absolute inset-x-0 top-2 z-30 flex items-center justify-center">
-        <div className="flex items-center gap-2 rounded-full border border-[color:var(--color-separator)] bg-[color:var(--color-surface-elevated)]/85 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.2em] text-[color:var(--color-label-secondary)] backdrop-blur">
-          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[color:var(--color-accent)]" aria-hidden />
-          <span>Bahisler · {bettorsCount} oyuncu</span>
-          <span className="text-[color:var(--color-label-tertiary)]">·</span>
-          <span className="font-bold tabular-nums text-[color:var(--color-label-primary)]">
-            {seconds}s
-          </span>
-        </div>
-      </div>
-    );
-  }
-
-  if (phase === 'spinning') {
-    return (
-      <div className="pointer-events-none absolute inset-x-0 top-2 z-30 flex items-center justify-center">
-        <div
-          className={cn(
-            'flex items-center gap-2 rounded-full border border-[color:var(--color-separator)] bg-[color:var(--color-surface-elevated)]/85 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.2em] backdrop-blur',
-            'text-[color:var(--color-accent)]',
-          )}
-        >
-          <span className="h-1.5 w-1.5 animate-ping rounded-full bg-[color:var(--color-accent)]" aria-hidden />
-          Çark dönüyor
-        </div>
-      </div>
-    );
-  }
-
-  if (phase === 'result' && winningColor !== null && winningSlot !== null) {
-    const won = myPayout > myTotalBet && myTotalBet > 0n;
-    const lost = myTotalBet > 0n && myPayout === 0n;
-    const net = myPayout - myTotalBet;
-    const color =
-      winningColor === 'red'
-        ? 'var(--color-system-red)'
-        : winningColor === 'green'
-          ? 'var(--color-system-green)'
-          : 'var(--color-label-primary)';
-    return (
-      <div className="pointer-events-none absolute inset-x-0 bottom-2 z-30 flex flex-col items-center gap-1.5">
-        <div
-          className="flex items-center gap-2 rounded-full border border-[color:var(--color-separator)] bg-[color:var(--color-surface-elevated)]/90 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.2em] backdrop-blur"
-          style={{ color }}
-        >
-          Slot {winningSlot} · {winningColor.toUpperCase()}
-        </div>
-        {won && (
-          <div className="rounded-[--radius-sm] bg-[color:var(--color-system-green)]/15 px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-[color:var(--color-system-green)]">
-            +{formatCC(net)} CC
-          </div>
-        )}
-        {lost && (
-          <div className="rounded-[--radius-sm] bg-[color:var(--color-system-red)]/15 px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-[color:var(--color-system-red)]">
-            −{formatCC(myTotalBet)} CC
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  return null;
-}
-
-function parsePositiveBigInt(s: string): bigint | null {
-  const t = s.trim();
-  if (!/^\d+$/.test(t)) return null;
+/** Kullanıcı USD inputu ("1.50") → cent bigint (150n). */
+function parseUsdInput(s: string): bigint | null {
+  const t = s.trim().replace(/,/g, '').replace(/^\$/, '');
+  if (t === '') return null;
+  if (!/^\d+(?:\.\d{0,2})?$/.test(t)) return null;
+  const [whole, frac = ''] = t.split('.');
+  const fracPadded = (frac + '00').slice(0, 2);
   try {
-    return BigInt(t);
+    const v = BigInt(whole ?? '0') * 100n + BigInt(fracPadded);
+    return v >= 0n ? v : null;
   } catch {
     return null;
   }

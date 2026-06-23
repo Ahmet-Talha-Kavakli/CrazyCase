@@ -2,7 +2,7 @@ import { Card } from '@/components/ui/card';
 import { Text } from '@/components/ui/typography';
 import { RarityBadge } from './rarity-badge';
 import { SkinThumbnail } from './skin-thumbnail';
-import { ccToUsd, formatCC } from '@/lib/format';
+import { formatUsd } from '@/lib/format';
 
 interface SkinLike {
   id: string;
@@ -41,13 +41,7 @@ export function SkinCard({ skin, thumbnailSize = 'sm', caption, showPrice = true
       {showPrice && (
         <div className="mt-2 flex items-baseline justify-between gap-2">
           <Text variant="callout" as="span" className="font-semibold tabular-nums">
-            {formatCC(price)}
-            <span className="ml-1 text-[10px] font-normal text-[color:var(--color-label-tertiary)]">
-              CC
-            </span>
-          </Text>
-          <Text variant="caption" as="span" className="tabular-nums">
-            {ccToUsd(price)}
+            {formatUsd(price)}
           </Text>
         </div>
       )}

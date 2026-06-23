@@ -1,106 +1,120 @@
 import { describe, expect, it } from 'vitest';
 import { computeHMAC, createServerSeed } from '@crazycase/provably-fair';
-import { elapsedAtHeat, lavaCrashPoint, potatoHeatAt } from './mapper';
+import {
+  lavaLayoutFromHex,
+  turnMultiplier,
+  cumulativeMultiplier,
+  possibleWinCC,
+} from './mapper';
+import { BOARD_SIZE, MIN_LAVA, MAX_LAVA, HOUSE_EDGE } from './types';
 
-/**
- * Local copy of Crash's mapper (divisor = 33) used only to assert that Lava's
- * distribution sits below Crash's — keeping this test self-contained avoids a
- * cross-package dev dependency.
- */
-const CRASH_E = 2 ** 52;
-function referenceCrashMultiplier(rngHex: string): number {
-  const h = parseInt(rngHex.slice(0, 13), 16);
-  if (h % 33 === 0) return 1.0;
-  return Math.max(1.0, Math.floor((CRASH_E / (CRASH_E - h)) * 100) / 100);
-}
-
-describe('lavaCrashPoint', () => {
+describe('lavaLayoutFromHex', () => {
   it('is deterministic for the same rngHex', () => {
     const hex = 'a3f1b27c8e0d456f9b1ac3e58d27f0b8c4a9e7d6f2348b1c5a9e7d6f2348b1c5';
-    expect(lavaCrashPoint(hex)).toBe(lavaCrashPoint(hex));
+    const a = lavaLayoutFromHex(hex);
+    const b = lavaLayoutFromHex(hex);
+    expect(a.lavaCells).toEqual(b.lavaCells);
+    expect(a.lavaCount).toBe(b.lavaCount);
   });
 
-  it('returns 1.00 for the instant-crash case (h % 25 === 0)', () => {
-    // First 13 hex chars must parse to an integer divisible by 25.
-    // '0000000000000' parses to 0, and 0 % 25 === 0.
-    expect(lavaCrashPoint('0000000000000' + 'f'.repeat(51))).toBe(1.0);
-  });
-
-  it('returns >= 1.00 for all rngHex inputs', async () => {
+  it('produces lavaCount in [MIN_LAVA..MAX_LAVA]', async () => {
     const serverSeed = await createServerSeed();
     for (let nonce = 0; nonce < 200; nonce++) {
-      const rng = await computeHMAC(serverSeed, 'distribution-test', nonce);
-      expect(lavaCrashPoint(rng)).toBeGreaterThanOrEqual(1.0);
+      const rng = await computeHMAC(serverSeed, 'count-bounds', nonce);
+      const layout = lavaLayoutFromHex(rng);
+      expect(layout.lavaCount).toBeGreaterThanOrEqual(MIN_LAVA);
+      expect(layout.lavaCount).toBeLessThanOrEqual(MAX_LAVA);
+      expect(layout.lavaCells.length).toBe(layout.lavaCount);
     }
   });
 
-  it('has ~4% instant-crash rate over many rounds (1 / 25 = 4.00%)', async () => {
+  it('produces distinct lava indices within [0..BOARD_SIZE)', async () => {
     const serverSeed = await createServerSeed();
-    let instants = 0;
-    const N = 5000;
-    for (let nonce = 0; nonce < N; nonce++) {
-      const rng = await computeHMAC(serverSeed, 'house-edge', nonce);
-      if (lavaCrashPoint(rng) === 1.0) instants++;
+    for (let nonce = 0; nonce < 200; nonce++) {
+      const rng = await computeHMAC(serverSeed, 'distinct', nonce);
+      const { lavaCells } = lavaLayoutFromHex(rng);
+      const set = new Set(lavaCells);
+      expect(set.size).toBe(lavaCells.length);
+      for (const idx of lavaCells) {
+        expect(idx).toBeGreaterThanOrEqual(0);
+        expect(idx).toBeLessThan(BOARD_SIZE);
+      }
     }
-    const rate = instants / N;
-    // ~4%, give a generous band to absorb sampling noise.
-    expect(rate).toBeGreaterThan(0.028);
-    expect(rate).toBeLessThan(0.055);
   });
 
-  it('median crash point is below Crash median (higher house edge)', async () => {
+  it('distributes counts roughly uniformly across [1..6]', async () => {
     const serverSeed = await createServerSeed();
-    const N = 3000;
-    const lavaMults: number[] = [];
-    const crashMults: number[] = [];
+    const N = 6000;
+    const buckets = new Map<number, number>();
     for (let nonce = 0; nonce < N; nonce++) {
-      const rng = await computeHMAC(serverSeed, 'median-compare', nonce);
-      lavaMults.push(lavaCrashPoint(rng));
-      crashMults.push(referenceCrashMultiplier(rng));
+      const rng = await computeHMAC(serverSeed, 'uniform', nonce);
+      const { lavaCount } = lavaLayoutFromHex(rng);
+      buckets.set(lavaCount, (buckets.get(lavaCount) ?? 0) + 1);
     }
-    lavaMults.sort((a, b) => a - b);
-    crashMults.sort((a, b) => a - b);
-    const lavaMedian = lavaMults[Math.floor(N / 2)]!;
-    const crashMedian = crashMults[Math.floor(N / 2)]!;
-    // Lava median must be strictly lower (higher house edge → more instant
-    // crashes pulling the lower half of the distribution down).
-    expect(lavaMedian).toBeLessThan(crashMedian);
-    // And in the documented neighbourhood (~1.7×).
-    expect(lavaMedian).toBeGreaterThan(1.4);
-    expect(lavaMedian).toBeLessThan(2.0);
+    const expected = N / (MAX_LAVA - MIN_LAVA + 1);
+    for (let n = MIN_LAVA; n <= MAX_LAVA; n++) {
+      const observed = buckets.get(n) ?? 0;
+      expect(observed).toBeGreaterThan(expected * 0.7);
+      expect(observed).toBeLessThan(expected * 1.3);
+    }
   });
 
   it('throws on a short rngHex', () => {
-    expect(() => lavaCrashPoint('abc')).toThrow(/at least 13/);
+    expect(() => lavaLayoutFromHex('abc')).toThrow(/64 hex/);
   });
 });
 
-describe('potatoHeatAt / elapsedAtHeat', () => {
-  it('potatoHeatAt(0) === 1.00', () => {
-    expect(potatoHeatAt(0)).toBe(1.0);
+describe('turnMultiplier', () => {
+  it('first turn (turnIndex=0) returns BOARD_SIZE/safe * HOUSE_EDGE', () => {
+    // 6 lava → 2 safe → 8/2 * 0.97 = 3.88
+    expect(turnMultiplier(6, 0)).toBeCloseTo(3.88, 2);
+    // 2 lava → 6 safe → 8/6 * 0.97 ≈ 1.293
+    expect(turnMultiplier(2, 0)).toBeCloseTo(1.293, 2);
   });
 
-  it('potatoHeatAt grows monotonically', () => {
-    let prev = 1.0;
-    for (let t = 0.1; t <= 30; t += 0.5) {
-      const m = potatoHeatAt(t);
-      expect(m).toBeGreaterThanOrEqual(prev);
-      prev = m;
-    }
+  it('applies +5% per turnIndex (uncapped)', () => {
+    const base = turnMultiplier(6, 0);
+    expect(turnMultiplier(6, 1)).toBeCloseTo(base * 1.05, 4);
+    expect(turnMultiplier(6, 4)).toBeCloseTo(base * 1.2, 4);
+    expect(turnMultiplier(6, 20)).toBeCloseTo(base * 2.0, 4);
   });
 
-  it('round-trips: elapsedAtHeat(potatoHeatAt(t)) ≈ t', () => {
-    for (const t of [0.5, 1, 5, 10, 25, 60]) {
-      const back = elapsedAtHeat(potatoHeatAt(t));
-      expect(Math.abs(back - t)).toBeLessThan(0.2);
-    }
+  it('throws if lavaCount >= BOARD_SIZE', () => {
+    expect(() => turnMultiplier(8, 0)).toThrow();
+  });
+});
+
+describe('cumulativeMultiplier', () => {
+  it('empty ladder returns 1', () => {
+    expect(cumulativeMultiplier([])).toBe(1);
   });
 
-  it('grows faster than Crash multiplier — reaches 2× sooner', () => {
-    // Lava growth rate 0.075, Crash 0.06. Lava should reach 2× faster.
-    const lavaTimeTo2x = elapsedAtHeat(2);
-    // Crash takes ln(2)/0.06 ≈ 11.55s; Lava takes ln(2)/0.075 ≈ 9.24s.
-    expect(lavaTimeTo2x).toBeLessThan(11);
-    expect(lavaTimeTo2x).toBeGreaterThan(8);
+  it('chains multipliers (product) with streak bonus', () => {
+    // Two consecutive 6-lava turns: 3.88 × (3.88 × 1.05) = 15.81 (floored to 15.80)
+    const m = cumulativeMultiplier([6, 6]);
+    const expected = 3.88 * 3.88 * 1.05;
+    expect(m).toBeCloseTo(Math.floor(expected * 100) / 100, 2);
+  });
+});
+
+describe('possibleWinCC', () => {
+  it('returns bet × (current cumulative × next-turn multiplier)', () => {
+    // After surviving one 6-lava turn, betCC 1000, next-turn lavaCount 6:
+    // possible = 1000 × 3.88 × (3.88 × 1.05) ≈ 15804 (CC, truncated)
+    const win = possibleWinCC(1000n, [6], 6);
+    expect(win).toBeGreaterThan(15000n);
+    expect(win).toBeLessThan(16500n);
+  });
+
+  it('is monotonic with bet size', () => {
+    const a = possibleWinCC(500n, [3], 4);
+    const b = possibleWinCC(1000n, [3], 4);
+    expect(b).toBeGreaterThan(a);
+  });
+});
+
+describe('HOUSE_EDGE constant', () => {
+  it('is 0.97 (3% house edge)', () => {
+    expect(HOUSE_EDGE).toBe(0.97);
   });
 });

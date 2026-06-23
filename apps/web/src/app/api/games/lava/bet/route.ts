@@ -1,41 +1,91 @@
 import { NextResponse } from 'next/server';
+import { z } from 'zod';
 import { ensureRoomRunning, placeBet, snapshot } from '@/lib/lava-room';
+import { getOrCreateCurrentUser } from '@/lib/auth/current-user';
 
 export const dynamic = 'force-dynamic';
 
-interface Body {
-  playerId?: unknown;
-  username?: unknown;
-  betCC?: unknown;
-  autoCashout?: unknown;
-}
+const BodySchema = z
+  .object({
+    mode: z.enum(['cc', 'skin']).default('cc'),
+    playerId: z.string().min(1).max(64),
+    username: z.string().min(1).max(40),
+    betCC: z.union([z.string(), z.number()]).optional(),
+    cellIndex: z.number().int(),
+    sourceInventoryId: z.string().min(1).max(120).optional(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.mode === 'cc') {
+      if (data.betCC === undefined) {
+        ctx.addIssue({ code: 'custom', message: 'betCC required for cc mode', path: ['betCC'] });
+      } else {
+        try {
+          BigInt(data.betCC);
+        } catch {
+          ctx.addIssue({
+            code: 'custom',
+            message: 'betCC must be a valid bigint',
+            path: ['betCC'],
+          });
+        }
+      }
+    } else if (!data.sourceInventoryId) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'sourceInventoryId required for skin mode',
+        path: ['sourceInventoryId'],
+      });
+    }
+  });
 
 export async function POST(request: Request) {
   await ensureRoomRunning();
-  const body = (await request.json().catch(() => ({}))) as Body;
-  if (typeof body.playerId !== 'string' || typeof body.username !== 'string') {
-    return NextResponse.json({ error: 'playerId and username required' }, { status: 400 });
+  const raw = await request.json().catch(() => ({}));
+  const parsed = BodySchema.safeParse(raw);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: parsed.error.issues[0]?.message ?? 'Invalid body' },
+      { status: 400 },
+    );
   }
-  if (typeof body.betCC !== 'string' && typeof body.betCC !== 'number') {
-    return NextResponse.json({ error: 'betCC required' }, { status: 400 });
+  const { mode, betCC: betCCRaw, cellIndex, sourceInventoryId } = parsed.data;
+
+  // For skin mode we resolve the real user via Clerk so the source inventory
+  // row is owned by an authoritative user_id. CC mode keeps the guest-friendly
+  // identity model the room has always used.
+  let userId: string;
+  let username: string;
+  let isGuest = false;
+  if (mode === 'skin') {
+    try {
+      const user = await getOrCreateCurrentUser();
+      userId = user.id;
+      username = user.username;
+    } catch {
+      return NextResponse.json({ error: 'Skin ile bahis için giriş yap.' }, { status: 401 });
+    }
+  } else {
+    userId = parsed.data.playerId;
+    username = parsed.data.username;
+    isGuest = true;
   }
+
   let betCC: bigint;
   try {
-    betCC = BigInt(body.betCC);
+    betCC = mode === 'cc' && betCCRaw !== undefined ? BigInt(betCCRaw) : 0n;
   } catch {
     return NextResponse.json({ error: 'betCC invalid' }, { status: 400 });
   }
-  const autoCashout =
-    typeof body.autoCashout === 'number' && Number.isFinite(body.autoCashout)
-      ? body.autoCashout
-      : undefined;
 
   try {
-    const result = placeBet({
-      playerId: body.playerId,
-      username: body.username,
+    const result = await placeBet({
+      playerId: userId,
+      username,
+      isGuest,
+      mode,
       betCC,
-      autoCashout,
+      cellIndex,
+      sourceInventoryId,
     });
     return NextResponse.json({ ...result, state: snapshot() });
   } catch (err) {

@@ -1,114 +1,84 @@
 import { describe, expect, it } from 'vitest';
-import { computeHMAC, createServerSeed, hashServerSeed } from '@crazycase/provably-fair';
-import type { SkinRarity } from './deps';
-import { contractsRoll } from './mapper';
-import type { SkinPoolItem } from './types';
+import { computeHMAC } from '@crazycase/provably-fair';
+import type { SkinItem } from '@crazycase/core';
+import { contractRoll, filterPool, outputBand } from './mapper';
+import type { ContractPoolItem } from './types';
 
-function makeSkin(id: string, priceCC: bigint, rarity: SkinRarity) {
+const SEED_A = 'a'.repeat(64);
+
+function skin(id: string, priceCC: bigint, rarity: SkinItem['rarity'] = 'milspec'): SkinItem {
   return {
     id,
-    name: id,
-    weapon: 'test',
-    exterior: 'FT' as const,
+    name: `Test ${id}`,
+    weapon: 'AK-47',
+    exterior: 'FT',
     rarity,
     priceCC,
     imageUrl: '',
   };
 }
 
-const TEST_POOL: SkinPoolItem[] = [
-  { weight: 1, skin: makeSkin('a', 100n, 'restricted') },
-  { weight: 1, skin: makeSkin('b', 200n, 'restricted') },
-  { weight: 1, skin: makeSkin('c', 300n, 'restricted') },
-  { weight: 1, skin: makeSkin('d', 400n, 'restricted') },
-];
-
-const WEIGHTED_POOL: SkinPoolItem[] = [
-  { weight: 80, skin: makeSkin('common', 100n, 'classified') },
-  { weight: 15, skin: makeSkin('uncommon', 300n, 'classified') },
-  { weight: 4, skin: makeSkin('rare', 1500n, 'classified') },
-  { weight: 1, skin: makeSkin('mythic', 50000n, 'classified') },
-];
-
-describe('contractsRoll', () => {
-  it('is deterministic for identical inputs', () => {
-    const rngHex = 'a3f1b27c8e0d456f9b1ac3e58d27f0b8c4a9e7d6f2348b1c5a9e7d6f2348b1c5';
-    const r1 = contractsRoll(rngHex, TEST_POOL);
-    const r2 = contractsRoll(rngHex, TEST_POOL);
-    expect(r1.skin.id).toBe(r2.skin.id);
+describe('outputBand', () => {
+  it('easy stays close to input', () => {
+    const b = outputBand(1000n, 'easy');
+    expect(b.minCC).toBe(600n);
+    expect(b.maxCC).toBe(1520n); // 0.6 .. 1.6 × 0.95 = 1.52×
   });
-
-  it('picks the first item when target is 0', () => {
-    const result = contractsRoll('00000000' + '00'.repeat(28), TEST_POOL);
-    expect(result.skin.id).toBe('a');
+  it('hard swings wide', () => {
+    const b = outputBand(1000n, 'hard');
+    expect(b.minCC).toBe(100n);
+    expect(b.maxCC).toBeGreaterThan(5000n);
   });
-
-  it('picks the last item when target is at the top of the range', () => {
-    const result = contractsRoll('ffffffff' + '00'.repeat(28), TEST_POOL);
-    expect(result.skin.id).toBe('d');
+  it('guarantees max > min even on tiny inputs', () => {
+    const b = outputBand(1n, 'easy');
+    expect(b.maxCC).toBeGreaterThan(b.minCC);
   });
+});
 
-  it('produces a uniform distribution across an equal-weight pool', async () => {
-    const serverSeed = await createServerSeed();
-    const clientSeed = 'contracts-uniform';
-    const counts = new Map<string, number>();
-    const N = 4000;
-    for (let nonce = 0; nonce < N; nonce++) {
-      const rngHex = await computeHMAC(serverSeed, clientSeed, nonce);
-      const result = contractsRoll(rngHex, TEST_POOL);
-      counts.set(result.skin.id, (counts.get(result.skin.id) ?? 0) + 1);
+describe('filterPool', () => {
+  const pool: ContractPoolItem[] = [
+    { skin: skin('a', 500n), weight: 1 },
+    { skin: skin('b', 1000n), weight: 1 },
+    { skin: skin('c', 2000n), weight: 1 },
+    { skin: skin('d', 8000n), weight: 1 },
+  ];
+  it('filters to band', () => {
+    const got = filterPool(pool, { minCC: 800n, maxCC: 2500n });
+    expect(got.map((p) => p.skin.id)).toEqual(['b', 'c']);
+  });
+  it('falls back to closest single skin when band empty', () => {
+    const got = filterPool(pool, { minCC: 10_000n, maxCC: 20_000n });
+    expect(got).toHaveLength(1);
+    expect(got[0]!.skin.id).toBe('d');
+  });
+});
+
+describe('contractRoll', () => {
+  const pool: ContractPoolItem[] = [
+    { skin: skin('a', 100n), weight: 5 },
+    { skin: skin('b', 200n), weight: 3 },
+    { skin: skin('c', 300n), weight: 2 },
+  ];
+  it('is deterministic for same HMAC', async () => {
+    const rng = await computeHMAC(SEED_A, 'cli', 1);
+    expect(contractRoll(rng, pool).skin.id).toBe(contractRoll(rng, pool).skin.id);
+  });
+  it('weighted distribution holds across 2000 samples', async () => {
+    const counts: Record<string, number> = { a: 0, b: 0, c: 0 };
+    for (let i = 0; i < 2000; i++) {
+      const rng = await computeHMAC(SEED_A, 'cli', i);
+      const item = contractRoll(rng, pool);
+      counts[item.skin.id]! += 1;
     }
-    const expectedShare = 1 / TEST_POOL.length;
-    for (const item of TEST_POOL) {
-      const actual = (counts.get(item.skin.id) ?? 0) / N;
-      expect(Math.abs(actual - expectedShare)).toBeLessThan(0.04);
-    }
+    // Weights 5:3:2 = 50% / 30% / 20% — allow ±5pp drift on 2k samples.
+    expect(counts.a).toBeGreaterThan(900);
+    expect(counts.a).toBeLessThan(1100);
+    expect(counts.b).toBeGreaterThan(500);
+    expect(counts.b).toBeLessThan(700);
+    expect(counts.c).toBeGreaterThan(300);
+    expect(counts.c).toBeLessThan(500);
   });
-
-  it('produces a weighted distribution matching the pool weights', async () => {
-    const serverSeed = await createServerSeed();
-    const clientSeed = 'contracts-weighted';
-    const counts = new Map<string, number>();
-    const N = 5000;
-    for (let nonce = 0; nonce < N; nonce++) {
-      const rngHex = await computeHMAC(serverSeed, clientSeed, nonce);
-      const result = contractsRoll(rngHex, WEIGHTED_POOL);
-      counts.set(result.skin.id, (counts.get(result.skin.id) ?? 0) + 1);
-    }
-    const totalWeight = WEIGHTED_POOL.reduce((s, p) => s + p.weight, 0);
-    for (const item of WEIGHTED_POOL) {
-      const expected = item.weight / totalWeight;
-      const actual = (counts.get(item.skin.id) ?? 0) / N;
-      const tolerance = Math.max(0.02, expected * 0.6);
-      expect(Math.abs(actual - expected)).toBeLessThan(tolerance);
-    }
-  });
-
-  it('throws when pool is empty', () => {
-    expect(() => contractsRoll('a'.repeat(64), [])).toThrow(/empty/);
-  });
-
-  it('throws when a pool item has non-positive weight', () => {
-    const bad: SkinPoolItem[] = [
-      { weight: 50, skin: makeSkin('a', 100n, 'restricted') },
-      { weight: 0, skin: makeSkin('b', 100n, 'restricted') },
-    ];
-    expect(() => contractsRoll('a'.repeat(64), bad)).toThrow(/non-positive/);
-  });
-
-  it('is verifiable: third party with (serverSeed, clientSeed, nonce, pool) reproduces the result', async () => {
-    const serverSeed = await createServerSeed();
-    const serverSeedHash = await hashServerSeed(serverSeed);
-    const clientSeed = 'contracts-verify';
-    const nonce = 7;
-
-    const serverRng = await computeHMAC(serverSeed, clientSeed, nonce);
-    const serverResult = contractsRoll(serverRng, TEST_POOL);
-
-    const verifierHash = await hashServerSeed(serverSeed);
-    expect(verifierHash).toBe(serverSeedHash);
-    const verifierRng = await computeHMAC(serverSeed, clientSeed, nonce);
-    const verifierResult = contractsRoll(verifierRng, TEST_POOL);
-    expect(verifierResult.skin.id).toBe(serverResult.skin.id);
+  it('throws on empty pool', () => {
+    expect(() => contractRoll('a'.repeat(64), [])).toThrow();
   });
 });

@@ -1,270 +1,280 @@
 'use client';
 
-import { Check, Hourglass, Swords, X } from 'lucide-react';
+import Image from 'next/image';
 import type { CoinflipSide } from '@crazycase/game-coinflip';
-import { Card } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
-import { Avatar } from '@/components/ui/avatar';
-import { formatCC } from '@/lib/format';
-import type { CoinflipSerialised } from '@/lib/coinflip-lobby';
-import { sideColor, sideLabel, sideName, oppositeSide } from './side-tokens';
+import { formatUsd } from '@/lib/format';
+import { sfxClick } from './coinflip-audio';
+
+export interface CoinflipCardData {
+  id: string;
+  createdBy: { playerId: string; username: string };
+  side: CoinflipSide;
+  betCC: string;
+  opponent: { playerId: string; username: string } | null;
+  state: 'open' | 'fighting' | 'settled';
+  result: {
+    winnerSide: CoinflipSide;
+    winnerId: string;
+    payoutCC: string;
+  } | null;
+}
 
 interface Props {
-  cf: CoinflipSerialised;
-  myPlayerId: string | null;
-  busyId: string | null;
-  onJoin: (cf: CoinflipSerialised) => void;
-  onOpenDetail?: (cf: CoinflipSerialised) => void;
+  data: CoinflipCardData;
+  myPlayerId: string;
+  /** Bahis tutarı kullanıcı bakiyesinden büyükse JOIN disabled. */
+  canJoin: boolean;
+  onJoin: (id: string) => void;
+  onWatch?: (id: string) => void;
 }
 
-export function CoinflipCard({ cf, myPlayerId, busyId, onJoin, onOpenDetail }: Props) {
-  const isMine = myPlayerId !== null && cf.createdBy.playerId === myPlayerId;
-  const iJoined = myPlayerId !== null && cf.opponent?.playerId === myPlayerId;
-  const myInvolved = isMine || iJoined;
-  const bet = BigInt(cf.betCC);
-  const winnerSide: CoinflipSide | null = cf.result?.winnerSide ?? null;
-  const winnerColor = winnerSide !== null ? sideColor(winnerSide) : null;
+const SIDE_TONE: Record<CoinflipSide, {
+  bg: string; border: string; ring: string; text: string; coin: string;
+}> = {
+  T:  {
+    bg: 'linear-gradient(135deg, rgba(251,146,60,0.18) 0%, rgba(251,146,60,0.04) 100%)',
+    border: 'rgba(251,146,60,0.45)',
+    ring: 'rgba(251,146,60,0.65)',
+    text: '#fbbf24',
+    coin: '/scenes/coinflip-coin-t.png',
+  },
+  CT: {
+    bg: 'linear-gradient(135deg, rgba(56,189,248,0.18) 0%, rgba(56,189,248,0.04) 100%)',
+    border: 'rgba(56,189,248,0.45)',
+    ring: 'rgba(56,189,248,0.65)',
+    text: '#38bdf8',
+    coin: '/scenes/coinflip-coin-ct.png',
+  },
+};
+
+export function CoinflipCard({ data, myPlayerId, canJoin, onJoin, onWatch }: Props) {
+  const totalPot = (BigInt(data.betCC) * 2n).toString();
+  const creatorSide = data.side;
+  const opponentSide: CoinflipSide = creatorSide === 'T' ? 'CT' : 'T';
+
+  const isMine =
+    data.createdBy.playerId === myPlayerId ||
+    (data.opponent !== null && data.opponent.playerId === myPlayerId);
+  const isOpen = data.state === 'open';
+  const isFighting = data.state === 'fighting';
+  const isSettled = data.state === 'settled';
+  const winnerSide = data.result?.winnerSide ?? null;
+
+  const creatorWon = isSettled && winnerSide === creatorSide;
+  const opponentWon = isSettled && winnerSide === opponentSide;
 
   return (
-    <Card
-      variant="solid"
-      padding="md"
-      radius="lg"
-      className={`relative flex flex-col gap-3 transition ${
-        cf.state === 'fighting' ? 'animate-pulse' : ''
-      }`}
-      style={
-        winnerColor !== null
-          ? { boxShadow: `inset 0 0 0 1px ${winnerColor}66` }
-          : undefined
-      }
+    <div
+      className="relative overflow-hidden rounded-2xl border"
+      style={{
+        borderColor: 'rgba(255,255,255,0.06)',
+        background: '#13161c',
+      }}
     >
-      <div className="flex items-center justify-between gap-2">
-        <StateBadge state={cf.state} myInvolved={myInvolved} />
-        <span className="text-[10px] uppercase tracking-wider text-[color:var(--color-label-tertiary)]">
-          {timeSince(cf.createdAt)}
-        </span>
-      </div>
-
-      <div className="flex items-center justify-between gap-2">
-        <SeatSummary
-          username={cf.createdBy.username}
-          playerId={cf.createdBy.playerId}
-          side={cf.side}
-          isWinner={winnerSide === cf.side}
-          state={cf.state}
+      <div
+        className="grid items-stretch"
+        style={{ gridTemplateColumns: '1fr auto 1fr' }}
+      >
+        <SidePanel
+          side={creatorSide}
+          username={data.createdBy.username}
+          isMine={data.createdBy.playerId === myPlayerId}
+          isWinner={creatorWon}
+          isLoser={opponentWon}
         />
-        <div className="text-center">
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-[color:var(--color-label-tertiary)]">
-            Bahis
-          </div>
-          <div className="font-bold tabular-nums text-[color:var(--color-label-primary)]">
-            {formatCC(bet)} CC
-          </div>
-          <div className="mt-0.5 text-[10px] uppercase tracking-wider text-[color:var(--color-label-tertiary)]">
-            Pot {formatCC(bet * 2n)}
-          </div>
-        </div>
-        <SeatSummary
-          username={cf.opponent?.username ?? '—'}
-          playerId={cf.opponent?.playerId ?? `empty-${cf.id}`}
-          side={oppositeSide(cf.side)}
-          empty={cf.opponent === null}
-          isWinner={winnerSide !== null && winnerSide !== cf.side}
-          state={cf.state}
+
+        <CentralColumn
+          state={data.state}
+          betCC={data.betCC}
+          totalPot={totalPot}
+          isMine={isMine}
+          canJoin={canJoin && isOpen && !isMine}
+          onJoin={() => { sfxClick(); onJoin(data.id); }}
+          onWatch={onWatch ? () => { sfxClick(); onWatch(data.id); } : undefined}
+          winnerSide={winnerSide}
+          payoutCC={data.result?.payoutCC ?? null}
         />
-      </div>
 
-      <CardAction
-        cf={cf}
-        isMine={isMine}
-        iJoined={iJoined}
-        busyId={busyId}
-        onJoin={onJoin}
-        onOpenDetail={onOpenDetail}
-      />
-    </Card>
-  );
-}
-
-function StateBadge({ state, myInvolved }: { state: CoinflipSerialised['state']; myInvolved: boolean }) {
-  if (state === 'open') {
-    return (
-      <Badge size="xs" tone="neutral" className="gap-1">
-        <Hourglass className="h-3 w-3" aria-hidden />
-        Açık
-      </Badge>
-    );
-  }
-  if (state === 'fighting') {
-    return (
-      <Badge size="xs" color="#0a84ff" className="gap-1 text-white">
-        <Swords className="h-3 w-3" aria-hidden />
-        Atılıyor
-      </Badge>
-    );
-  }
-  if (state === 'settled') {
-    return (
-      <Badge size="xs" tone={myInvolved ? 'accent' : 'neutral'} className="gap-1">
-        <Check className="h-3 w-3" aria-hidden />
-        Bitti
-      </Badge>
-    );
-  }
-  return null;
-}
-
-function SeatSummary({
-  username,
-  playerId,
-  side,
-  empty,
-  isWinner,
-  state,
-}: {
-  username: string;
-  playerId: string;
-  side: CoinflipSide;
-  empty?: boolean;
-  isWinner: boolean;
-  state: CoinflipSerialised['state'];
-}) {
-  const color = sideColor(side);
-  const lost = state === 'settled' && !isWinner;
-  return (
-    <div className="flex w-[42%] min-w-0 flex-col items-center gap-1.5 text-center">
-      <div className="relative">
-        {empty === true ? (
-          <div
-            className="flex h-10 w-10 items-center justify-center rounded-full border-2 border-dashed text-[color:var(--color-label-tertiary)]"
-            style={{ borderColor: color }}
-          >
-            <Hourglass className="h-4 w-4" aria-hidden />
-          </div>
+        {data.opponent !== null ? (
+          <SidePanel
+            side={opponentSide}
+            username={data.opponent.username}
+            isMine={data.opponent.playerId === myPlayerId}
+            isWinner={opponentWon}
+            isLoser={creatorWon}
+          />
         ) : (
-          <Avatar
-            seed={playerId}
-            name={username}
-            size={40}
-            className={lost ? 'opacity-50 grayscale' : ''}
+          <EmptySlot
+            side={opponentSide}
+            canJoin={canJoin && isOpen && !isMine}
+            onJoin={() => { sfxClick(); onJoin(data.id); }}
           />
         )}
-        {isWinner && (
-          <span
-            className="absolute -bottom-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full text-white"
-            style={{ backgroundColor: 'var(--color-system-green)' }}
-          >
-            <Check className="h-3 w-3" aria-hidden />
-          </span>
-        )}
       </div>
-      <div
-        className={`flex w-full items-center justify-center gap-1 truncate text-[11px] font-medium ${
-          lost ? 'text-[color:var(--color-label-tertiary)]' : 'text-[color:var(--color-label-primary)]'
-        }`}
-        title={username}
-      >
-        {empty === true ? 'Bekleniyor…' : username}
-      </div>
-      <span
-        className="rounded-full px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider"
-        style={{
-          backgroundColor: `${color}26`,
-          color,
-          boxShadow: `inset 0 0 0 1px ${color}55`,
-        }}
-        aria-label={sideName(side)}
-      >
-        {sideLabel(side)}
-      </span>
+
+      {isFighting && (
+        <div
+          className="absolute inset-x-0 top-0 h-0.5 animate-pulse"
+          style={{
+            background: 'linear-gradient(90deg, transparent 0%, #f97316 30%, #fff 50%, #38bdf8 70%, transparent 100%)',
+          }}
+        />
+      )}
     </div>
   );
 }
 
-function CardAction({
-  cf,
-  isMine,
-  iJoined,
-  busyId,
-  onJoin,
-  onOpenDetail,
+function SidePanel({
+  side, username, isMine, isWinner, isLoser,
 }: {
-  cf: CoinflipSerialised;
+  side: CoinflipSide;
+  username: string;
   isMine: boolean;
-  iJoined: boolean;
-  busyId: string | null;
-  onJoin: (cf: CoinflipSerialised) => void;
-  onOpenDetail?: (cf: CoinflipSerialised) => void;
+  isWinner: boolean;
+  isLoser: boolean;
 }) {
-  if (cf.state === 'open') {
-    if (isMine) {
-      return (
-        <Button variant="secondary" size="md" fullWidth disabled>
-          Rakip bekleniyor…
-        </Button>
-      );
-    }
-    return (
-      <Button
-        variant="primary"
-        size="md"
-        fullWidth
-        onClick={() => onJoin(cf)}
-        loading={busyId === cf.id}
-        leftIcon={<Swords className="h-4 w-4" aria-hidden />}
-      >
-        Katıl ({sideLabel(oppositeSide(cf.side))})
-      </Button>
-    );
-  }
-  if (cf.state === 'fighting') {
-    return (
-      <Button variant="secondary" size="md" fullWidth disabled>
-        <Swords className="h-4 w-4" aria-hidden /> Atılıyor…
-      </Button>
-    );
-  }
-  // settled
-  const myId = isMine
-    ? cf.createdBy.playerId
-    : iJoined
-      ? cf.opponent?.playerId ?? null
-      : null;
-  const won = myId !== null && cf.result?.winnerId === myId;
+  const tone = SIDE_TONE[side];
   return (
-    <Button
-      variant="secondary"
-      size="md"
-      fullWidth
-      onClick={onOpenDetail !== undefined ? () => onOpenDetail(cf) : undefined}
-      leftIcon={
-        iJoined || isMine ? (
-          won ? (
-            <Check className="h-4 w-4 text-[color:var(--color-system-green)]" aria-hidden />
-          ) : (
-            <X className="h-4 w-4 text-[color:var(--color-system-red)]" aria-hidden />
-          )
-        ) : undefined
-      }
+    <div
+      className="relative flex flex-col items-center justify-center gap-2 px-5 py-5"
+      style={{
+        background: tone.bg,
+        opacity: isLoser ? 0.45 : 1,
+        transition: 'opacity 0.4s',
+      }}
     >
-      {iJoined || isMine
-        ? won
-          ? 'Kazandın · detay'
-          : 'Kaybettin · detay'
-        : 'PF detayı'}
-    </Button>
+      <div
+        className="relative h-14 w-14 overflow-hidden rounded-full border-2"
+        style={{
+          borderColor: isWinner ? '#10b981' : tone.border,
+          boxShadow: isWinner ? '0 0 18px rgba(16,185,129,0.45)' : undefined,
+        }}
+      >
+        <Image src={tone.coin} alt="" aria-hidden fill sizes="56px" className="object-cover" />
+      </div>
+      <div className="flex flex-col items-center">
+        <div className="text-[11px] font-bold uppercase tracking-widest" style={{ color: tone.text }}>
+          {side}
+        </div>
+        <div className="max-w-[140px] truncate text-[13px] font-semibold" style={{ color: 'rgba(255,255,255,0.92)' }}>
+          {username}{isMine && <span className="ml-1 opacity-60">(sen)</span>}
+        </div>
+      </div>
+      {isWinner && (
+        <div className="rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-widest" style={{
+          background: 'rgba(16,185,129,0.18)', color: '#34d399',
+        }}>
+          Kazandı
+        </div>
+      )}
+    </div>
   );
 }
 
-function timeSince(ts: number): string {
-  const ms = Date.now() - ts;
-  const s = Math.floor(ms / 1000);
-  if (s < 5) return 'şimdi';
-  if (s < 60) return `${s}sn`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m}dk`;
-  const h = Math.floor(m / 60);
-  return `${h}sa`;
+function EmptySlot({ side, canJoin, onJoin }: { side: CoinflipSide; canJoin: boolean; onJoin: () => void }) {
+  const tone = SIDE_TONE[side];
+  return (
+    <div
+      className="relative flex flex-col items-center justify-center gap-2 border-l border-dashed px-5 py-5"
+      style={{
+        borderColor: 'rgba(255,255,255,0.08)',
+        background: 'rgba(255,255,255,0.02)',
+      }}
+    >
+      <div
+        className="grid h-14 w-14 place-items-center rounded-full border-2 border-dashed"
+        style={{ borderColor: tone.border, opacity: 0.55 }}
+      >
+        <span className="text-[18px]" style={{ color: tone.text }}>?</span>
+      </div>
+      <div className="text-[11px] font-bold uppercase tracking-widest" style={{ color: tone.text }}>
+        {side}
+      </div>
+      <button
+        type="button"
+        onClick={onJoin}
+        disabled={!canJoin}
+        className="rounded-md px-3 py-1 text-[11px] font-bold uppercase tracking-widest transition-colors disabled:cursor-not-allowed disabled:opacity-40"
+        style={{
+          background: canJoin ? '#10b981' : 'rgba(255,255,255,0.06)',
+          color: canJoin ? '#06241b' : 'rgba(255,255,255,0.4)',
+        }}
+      >
+        Katıl
+      </button>
+    </div>
+  );
+}
+
+function CentralColumn({
+  state, betCC, totalPot, isMine, canJoin, onJoin, onWatch, winnerSide, payoutCC,
+}: {
+  state: 'open' | 'fighting' | 'settled';
+  betCC: string;
+  totalPot: string;
+  isMine: boolean;
+  canJoin: boolean;
+  onJoin: () => void;
+  onWatch?: () => void;
+  winnerSide: CoinflipSide | null;
+  payoutCC: string | null;
+}) {
+  return (
+    <div className="flex min-w-[160px] flex-col items-center justify-center gap-1.5 px-4 py-5">
+      <div className="text-[9px] font-bold uppercase tracking-widest" style={{ color: 'rgba(255,255,255,0.4)' }}>
+        Bahis
+      </div>
+      <div className="text-[18px] font-bold tabular-nums" style={{ color: 'rgba(255,255,255,0.96)' }}>
+        {formatUsd(BigInt(betCC))}
+      </div>
+      <div className="text-[10px]" style={{ color: 'rgba(255,255,255,0.45)' }}>
+        Pot: <span className="font-semibold tabular-nums" style={{ color: '#34d399' }}>{formatUsd(BigInt(totalPot))}</span>
+      </div>
+
+      <div className="mt-2">
+        {state === 'open' && !isMine && (
+          <button
+            type="button"
+            onClick={onJoin}
+            disabled={!canJoin}
+            className="rounded-lg px-3 py-1.5 text-[11px] font-bold uppercase tracking-widest transition-colors disabled:cursor-not-allowed disabled:opacity-40"
+            style={{
+              background: canJoin ? '#10b981' : 'rgba(255,255,255,0.06)',
+              color: canJoin ? '#06241b' : 'rgba(255,255,255,0.4)',
+            }}
+          >
+            Karşı Tarafa Katıl
+          </button>
+        )}
+        {state === 'open' && isMine && (
+          <span className="rounded-md border px-2 py-1 text-[10px] font-bold uppercase tracking-widest" style={{
+            borderColor: 'rgba(255,255,255,0.08)', color: 'rgba(255,255,255,0.5)',
+          }}>
+            Rakip bekleniyor…
+          </span>
+        )}
+        {state === 'fighting' && (
+          <button
+            type="button"
+            onClick={onWatch}
+            className="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[10px] font-bold uppercase tracking-widest transition-colors hover:border-white/30"
+            style={{ borderColor: 'rgba(255,255,255,0.14)', color: '#34d399', background: 'rgba(16,185,129,0.08)' }}
+          >
+            <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full" style={{ background: '#10b981' }} />
+            Canlı izle
+          </button>
+        )}
+        {state === 'settled' && payoutCC !== null && winnerSide !== null && (
+          <div className="text-center">
+            <div className="text-[9px] font-bold uppercase tracking-widest" style={{ color: 'rgba(255,255,255,0.4)' }}>
+              Sonuç
+            </div>
+            <div className="text-[12px] font-bold tabular-nums" style={{ color: SIDE_TONE[winnerSide].text }}>
+              {winnerSide} +{formatUsd(BigInt(payoutCC))}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }

@@ -7,36 +7,24 @@ import {
   type RoundContext,
   type ValidationResult,
 } from './deps';
-import { getTowerConfig, isTowerDifficulty } from './config';
 import { towerLayout } from './mapper';
 import { floorMultiplier, towerMultiplier } from './multiplier';
-import type { TowerInput, TowerResult } from './types';
+import {
+  TOWER_DIFFICULTIES,
+  TOWER_DIFFICULTY_CONFIG,
+  TOWER_HEIGHT,
+  type TowerInput,
+  type TowerResult,
+} from './types';
 
 export interface TowerEngineConfig {
-  /** Minimum bet in CC. Default 10 CC (= $0.10). */
   minBetCC?: CC;
-  /** Maximum bet in CC. Default 10,000,000 CC (= $100k). Single-player free-play. */
   maxBetCC?: CC;
 }
 
 const DEFAULT_MIN_BET = 10n;
 const DEFAULT_MAX_BET = 10_000_000n;
 
-/**
- * Tower engine — single-player. Layout (per-row mine columns) is precomputed
- * (provably) at round start; the engine itself is *stateless* and computes the
- * canonical outcome from a finalised RoundContext containing the player's
- * column picks per row and the cashout flag.
- *
- * Lifecycle (orchestrated by the server-side session manager):
- *   1. Round start: `precomputeLayout(serverSeed, clientSeed, nonce, difficulty)`
- *      gives the server the per-row mine column indices. Kept secret until
- *      settle.
- *   2. Per reveal: session checks `column ∈ layout[row]` to decide bust or
- *      advance; pushes onto `revealOrder` and increments the row.
- *   3. Settle: session calls `computeOutcome` with the full reveal list and
- *      `cashedOut` flag set appropriately.
- */
 export class TowerEngine implements GameEngine<TowerInput, TowerResult> {
   readonly gameType = 'tower';
 
@@ -58,89 +46,68 @@ export class TowerEngine implements GameEngine<TowerInput, TowerResult> {
     if (wager > this.maxBetCC) {
       return { valid: false, reason: `Bet above maximum (${this.maxBetCC})` };
     }
-    if (!isTowerDifficulty(input.difficulty)) {
-      return {
-        valid: false,
-        reason: `difficulty must be one of "easy"|"medium"|"hard"|"master"`,
-      };
+    if (!(TOWER_DIFFICULTIES as readonly string[]).includes(input.difficulty)) {
+      return { valid: false, reason: `difficulty must be one of ${TOWER_DIFFICULTIES.join(', ')}` };
     }
-    const { rows, cols } = getTowerConfig(input.difficulty);
-    if (input.revealOrder !== undefined) {
-      if (!Array.isArray(input.revealOrder)) {
-        return { valid: false, reason: 'revealOrder must be an array' };
+    if (input.picks) {
+      const width = TOWER_DIFFICULTY_CONFIG[input.difficulty].width;
+      if (input.picks.length > TOWER_HEIGHT) {
+        return { valid: false, reason: `picks cannot exceed ${TOWER_HEIGHT} rows` };
       }
-      if (input.revealOrder.length > rows) {
-        return { valid: false, reason: `revealOrder exceeds tower height (${rows})` };
-      }
-      for (const col of input.revealOrder) {
-        if (!Number.isInteger(col) || col < 0 || col >= cols) {
-          return {
-            valid: false,
-            reason: `revealOrder contains an out-of-range column (must be in [0, ${cols}))`,
-          };
+      for (const p of input.picks) {
+        if (!Number.isInteger(p) || p < 0 || p >= width) {
+          return { valid: false, reason: 'pick index out of range' };
         }
       }
     }
     return { valid: true };
   }
 
-  /**
-   * Pure helper — given seed material + difficulty, return the per-row mine
-   * layout. Same function used by the verifier; exposed here for convenience
-   * and to keep all PF logic colocated.
-   */
-  static async precomputeLayout(
-    serverSeed: string,
-    clientSeed: string,
-    nonce: number,
-    difficulty: TowerInput['difficulty'],
-  ): Promise<{ layout: number[][]; rngRaw: string }> {
-    const rngRaw = await computeHMAC(serverSeed, clientSeed, nonce);
-    return { layout: towerLayout(rngRaw, difficulty), rngRaw };
-  }
-
   async computeOutcome(ctx: RoundContext<TowerInput>): Promise<Outcome<TowerResult>> {
     const rngRaw = await computeHMAC(ctx.seeds.serverSeed, ctx.seeds.clientSeed, ctx.seeds.nonce);
-    const { difficulty, revealOrder = [], cashedOut = false } = ctx.input;
-    const layout = towerLayout(rngRaw, difficulty);
+    const { difficulty, picks = [], cashedOut = false, betCC } = ctx.input;
+    const traps = towerLayout(rngRaw, difficulty);
 
     const players = Object.keys(ctx.bets);
     const playerId = players[0];
     if (playerId === undefined) {
       throw new Error('TowerEngine: no bettor in round context');
     }
-    const bet = ctx.bets[playerId]!;
 
-    // Walk the reveal order row by row. Stop on the first mine (bust) or run
-    // to the end of the picks (player either still climbing or topped out).
-    let level = 0;
+    let safeRows = 0;
     let busted = false;
-    const revealed: number[] = [];
-    for (let r = 0; r < revealOrder.length; r++) {
-      const pick = revealOrder[r] as number;
-      revealed.push(pick);
-      const rowMines = layout[r] as number[];
-      if (rowMines.includes(pick)) {
+    const walked: number[] = [];
+    for (let row = 0; row < picks.length && row < TOWER_HEIGHT; row++) {
+      const pick = picks[row]!;
+      walked.push(pick);
+      if (pick === traps[row]) {
         busted = true;
         break;
       }
-      level += 1;
+      safeRows += 1;
     }
 
-    let finalMultiplier = 1.0;
+    let finalMultiplier = 0;
     let payoutCC: CC = 0n;
-    if (!busted && level > 0) {
-      const reachedTop = level === layout.length;
-      // Auto-settle a top-out as a cashout even if the caller forgot the flag.
-      if (cashedOut || reachedTop) {
-        finalMultiplier = floorMultiplier(towerMultiplier(level, difficulty));
-        payoutCC = (bet * BigInt(Math.round(finalMultiplier * 100))) / 100n;
-      }
+    if (busted) {
+      finalMultiplier = 0;
+      payoutCC = 0n;
+    } else if (cashedOut && safeRows > 0) {
+      finalMultiplier = floorMultiplier(towerMultiplier(safeRows, difficulty));
+      payoutCC = (betCC * BigInt(Math.round(finalMultiplier * 100))) / 100n;
+    } else if (cashedOut && safeRows === 0) {
+      // Refund a cashout with no progress — defensive.
+      finalMultiplier = 1.0;
+      payoutCC = betCC;
+    } else {
+      // Abandoned: refund.
+      finalMultiplier = 1.0;
+      payoutCC = betCC;
     }
 
     return {
       roundId: ctx.roundId,
-      result: { layout, revealed, busted, finalMultiplier, payoutCC },
+      result: { traps, picks: walked, busted, finalMultiplier, payoutCC },
       payouts: { [playerId]: payoutCC },
       rngRaw,
       endedAt: Date.now(),

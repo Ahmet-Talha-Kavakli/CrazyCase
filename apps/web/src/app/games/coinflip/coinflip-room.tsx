@@ -1,501 +1,509 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ShieldCheck, Sparkles } from 'lucide-react';
-import Link from 'next/link';
-import { toast } from 'sonner';
+import Image from 'next/image';
+import { Swords, Trophy, Users, Volume2, VolumeX, Zap } from 'lucide-react';
 import type { CoinflipSide } from '@crazycase/game-coinflip';
-import { Card } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
-import { Avatar } from '@/components/ui/avatar';
 import { useWallet } from '@/lib/store';
-import { useCoinflipStats } from '@/lib/coinflip-stats';
-import { formatCC } from '@/lib/format';
-import { getOrCreateCrashIdentity, type CrashIdentity } from '@/lib/crash-identity';
-import type { CoinflipSerialised } from '@/lib/coinflip-lobby';
-import { LobbyGrid, type LobbyTab } from './lobby-grid';
+import { parseUsd } from '@/lib/format';
+import { getOrCreateCoinflipIdentity, type CoinflipIdentity } from './coinflip-identity';
 import { CreateForm } from './create-form';
-import { CoinflipFight } from './coinflip-fight';
-import { StatsStrip } from './stats-strip';
-import { PersonalStats } from './personal-stats';
-import { HistoryStrip, type HistoryStripItem } from './history-strip';
-import { RoundDetailModal } from './round-detail-modal';
+import { CoinflipCard, type CoinflipCardData } from './coinflip-card';
+import { FightOverlay } from './fight-overlay';
+import {
+  getMuted, setMuted, unlockAudio,
+  sfxCreate, sfxJoin, sfxWin, sfxLoss,
+} from './coinflip-audio';
+
+interface SerialisedCoinflip {
+  id: string;
+  createdAt: number;
+  createdBy: { playerId: string; username: string };
+  side: CoinflipSide;
+  betCC: string;
+  opponent: { playerId: string; username: string } | null;
+  joinedAt: number | null;
+  state: 'open' | 'fighting' | 'settled' | 'archived';
+  serverSeedHash: string;
+  clientSeed: string;
+  nonce: number;
+  revealedServerSeed: string | null;
+  result: {
+    winnerSide: CoinflipSide;
+    winnerId: string;
+    payoutCC: string;
+    rngParity: 0 | 1;
+    rngRaw: string;
+  } | null;
+  fightStartedAt: number | null;
+  settledAt: number | null;
+}
 
 interface Snapshot {
-  open: CoinflipSerialised[];
-  active: CoinflipSerialised[];
-  recent: CoinflipSerialised[];
+  open: SerialisedCoinflip[];
+  active: SerialisedCoinflip[];
+  recent: SerialisedCoinflip[];
   timings: { fightMs: number; settledRetentionMs: number; openExpiryMs: number };
 }
 
-const POLL_INTERVAL_MS = 800;
-const BIG_PUBLIC_WIN_THRESHOLD_CC = 5000n;
-const DEFAULT_FIGHT_MS = 4500;
+const POLL_MS = 800;
+
+function toCardData(cf: SerialisedCoinflip): CoinflipCardData {
+  return {
+    id: cf.id,
+    createdBy: cf.createdBy,
+    side: cf.side,
+    betCC: cf.betCC,
+    opponent: cf.opponent,
+    state: cf.state === 'archived' ? 'settled' : cf.state,
+    result:
+      cf.result === null
+        ? null
+        : {
+            winnerSide: cf.result.winnerSide,
+            winnerId: cf.result.winnerId,
+            payoutCC: cf.result.payoutCC,
+          },
+  };
+}
 
 export function CoinflipRoom() {
   const balanceCC = useWallet((s) => s.balanceCC);
   const initialiseIfNeeded = useWallet((s) => s.initialiseIfNeeded);
   const debit = useWallet((s) => s.debit);
   const credit = useWallet((s) => s.credit);
-  const recordWalletHistory = useWallet((s) => s.recordHistory);
-  const recordStat = useCoinflipStats((s) => s.recordRound);
 
-  const [identity, setIdentity] = useState<CrashIdentity | null>(null);
+  const balance = useMemo(() => {
+    try { return BigInt(balanceCC); } catch { return 0n; }
+  }, [balanceCC]);
+
+  const [identity, setIdentity] = useState<CoinflipIdentity | null>(null);
   const [snap, setSnap] = useState<Snapshot | null>(null);
-  const [tab, setTab] = useState<LobbyTab>('open');
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [side, setSide] = useState<CoinflipSide>('T');
+  const [betInput, setBetInput] = useState('1.00');
+  const [muted, setMutedState] = useState(true);
+  const [overlayId, setOverlayId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [detail, setDetail] = useState<CoinflipSerialised | null>(null);
-  const [detailOpen, setDetailOpen] = useState(false);
+  const [joining, setJoining] = useState<string | null>(null);
 
-  /** Coinflip ids where we've already accounted for settlement locally. */
-  const settledHandled = useRef<Set<string>>(new Set());
-  /** Coinflip ids where we've already toasted the "opponent joined" event. */
-  const joinHandled = useRef<Set<string>>(new Set());
-  /** Coinflip ids where we've already toasted a big public win. */
-  const publicAnnounced = useRef<Set<string>>(new Set());
+  // Settled rounds that have already triggered a win/loss SFX — avoid double-firing.
+  const settledHandledRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    initialiseIfNeeded();
+    setIdentity(getOrCreateCoinflipIdentity());
+    initialiseIfNeeded?.();
+    setMutedState(getMuted());
   }, [initialiseIfNeeded]);
 
-  useEffect(() => {
-    setIdentity(getOrCreateCrashIdentity());
-  }, []);
-
+  // Lobby polling
   useEffect(() => {
     let cancelled = false;
-    const fetchState = async () => {
+    const run = async () => {
       try {
-        const response = await fetch('/api/games/coinflip/state');
-        if (!response.ok) return;
-        const data = (await response.json()) as Snapshot;
+        const res = await fetch('/api/games/coinflip/state', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = (await res.json()) as Snapshot;
         if (!cancelled) setSnap(data);
-      } catch {
-        // transient
-      }
+      } catch { /* ignore network blips */ }
     };
-    void fetchState();
-    const id = setInterval(fetchState, POLL_INTERVAL_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
+    void run();
+    const handle = window.setInterval(run, POLL_MS);
+    return () => { cancelled = true; window.clearInterval(handle); };
   }, []);
 
-  const balance = BigInt(balanceCC);
-
-  // My active coinflip = the one I'm participating in that's currently
-  // fighting or just settled (and we haven't archived locally).
-  const myActiveCoinflip = useMemo<CoinflipSerialised | null>(() => {
-    if (snap === null || identity === null) return null;
-    const pools = [...snap.active, ...snap.recent];
-    return (
-      pools.find(
-        (cf) =>
-          cf.createdBy.playerId === identity.playerId ||
-          cf.opponent?.playerId === identity.playerId,
-      ) ?? null
-    );
-  }, [snap, identity]);
-
-  // Opponent-joined toasts — fire when one of my open coinflips transitions to fighting.
-  useEffect(() => {
-    if (snap === null || identity === null) return;
-    for (const cf of snap.active) {
-      if (cf.createdBy.playerId !== identity.playerId) continue;
-      if (joinHandled.current.has(cf.id)) continue;
-      joinHandled.current.add(cf.id);
-      toast(`${cf.opponent?.username ?? 'Bir oyuncu'} katıldı`, {
-        description: `Coinflip atılıyor · ${formatCC(BigInt(cf.betCC))} CC bahis`,
-        icon: <Sparkles className="h-4 w-4" aria-hidden />,
-      });
-    }
-  }, [snap, identity]);
-
-  // Settlement of my coinflips — credit wallet + record stat + toast result.
+  // When a coinflip I'm involved in settles, fire SFX + wallet credit, exactly once.
   useEffect(() => {
     if (snap === null || identity === null) return;
     for (const cf of snap.recent) {
-      if (cf.result === null) continue;
-      const iAmCreator = cf.createdBy.playerId === identity.playerId;
-      const iAmOpponent = cf.opponent?.playerId === identity.playerId;
-      if (!iAmCreator && !iAmOpponent) continue;
-      if (settledHandled.current.has(cf.id)) continue;
-      settledHandled.current.add(cf.id);
-
-      const bet = BigInt(cf.betCC);
-      const payout = BigInt(cf.result.payoutCC);
+      if (settledHandledRef.current.has(cf.id)) continue;
+      const isParticipant =
+        cf.createdBy.playerId === identity.playerId ||
+        (cf.opponent !== null && cf.opponent.playerId === identity.playerId);
+      if (!isParticipant || cf.result === null) continue;
       const iWon = cf.result.winnerId === identity.playerId;
-      const mySide: CoinflipSide = iAmCreator ? cf.side : (cf.side === 'T' ? 'CT' : 'T');
-
       if (iWon) {
-        credit(payout);
-      }
-      recordStat({
-        coinflipId: cf.id,
-        side: mySide,
-        betCC: cf.betCC,
-        payoutCC: iWon ? cf.result.payoutCC : '0',
-        won: iWon,
-        winnerSide: cf.result.winnerSide,
-        endedAt: cf.settledAt ?? Date.now(),
-      });
-      recordWalletHistory({
-        roundId: `coinflip-${cf.id}`,
-        gameType: 'coinflip',
-        caseName: 'Coinflip',
-        wonSkinName: iWon
-          ? `Coinflip · ${cf.result.winnerSide} kazandı`
-          : `Coinflip · ${cf.result.winnerSide} kaybettim`,
-        wonSkinRarity: iWon ? 'covert' : 'classified',
-        wonSkinPriceCC: iWon ? cf.result.payoutCC : '0',
-        costCC: cf.betCC,
-        serverSeedHash: cf.serverSeedHash,
-        clientSeed: cf.clientSeed,
-        nonce: cf.nonce,
-        rngRaw: cf.result.rngRaw,
-        endedAt: cf.settledAt ?? Date.now(),
-      });
-      if (iWon) {
-        toast.success(`Kazandın · ${cf.result.winnerSide}`, {
-          description: `+${formatCC(payout - bet)} CC net`,
-        });
+        credit(BigInt(cf.result.payoutCC));
+        sfxWin(1.95);
       } else {
-        toast.error(`Kaybettin · ${cf.result.winnerSide} geldi`, {
-          description: `−${formatCC(bet)} CC`,
-        });
+        sfxLoss();
       }
+      settledHandledRef.current.add(cf.id);
     }
-  }, [snap, identity, credit, recordStat, recordWalletHistory]);
+  }, [snap, identity, credit]);
 
-  // Big-public-win toasts — celebrate other people's chunky payouts.
+  // If we're currently watching an overlay and that coinflip just settled, keep it open
+  // for 4sn (handled in overlay). If the coinflip disappears (archived), close overlay.
   useEffect(() => {
-    if (snap === null || identity === null) return;
-    for (const cf of snap.recent) {
-      if (cf.result === null) continue;
-      if (publicAnnounced.current.has(cf.id)) continue;
-      publicAnnounced.current.add(cf.id);
-      const iInvolved =
-        cf.createdBy.playerId === identity.playerId || cf.opponent?.playerId === identity.playerId;
-      if (iInvolved) continue;
-      const payout = BigInt(cf.result.payoutCC);
-      if (payout < BIG_PUBLIC_WIN_THRESHOLD_CC) continue;
-      const winnerName =
-        cf.result.winnerId === cf.createdBy.playerId
-          ? cf.createdBy.username
-          : cf.opponent?.username ?? 'Bir oyuncu';
-      toast(`${winnerName} · büyük kazanç`, {
-        description: `+${formatCC(payout)} CC · ${cf.result.winnerSide}`,
-      });
+    if (overlayId === null || snap === null) return;
+    const stillExists =
+      snap.active.some((cf) => cf.id === overlayId) ||
+      snap.recent.some((cf) => cf.id === overlayId);
+    if (!stillExists) setOverlayId(null);
+  }, [snap, overlayId]);
+
+  const handleCreate = useCallback(async () => {
+    if (identity === null || creating) return;
+    const bet = parseUsd(betInput);
+    if (bet === null || bet < 10n || bet > balance) return;
+
+    setCreating(true);
+    unlockAudio();
+
+    if (!debit(bet)) {
+      setCreating(false);
+      return;
     }
-  }, [snap, identity]);
 
-  const create = useCallback(
-    async (side: CoinflipSide, betCC: bigint) => {
-      if (identity === null) return;
-      if (betCC > balance) {
-        setError('Yetersiz bakiye.');
-        return;
-      }
-      setError(null);
-      setCreating(true);
-      const ok = debit(betCC);
-      if (!ok) {
-        setCreating(false);
-        setError('Bakiye çekilemedi.');
-        return;
-      }
-      try {
-        const response = await fetch('/api/games/coinflip/create', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            playerId: identity.playerId,
-            username: identity.username,
-            side,
-            betCC: betCC.toString(),
-          }),
-        });
-        if (!response.ok) {
-          const data = (await response.json().catch(() => ({}))) as { error?: string };
-          throw new Error(data.error ?? `Coinflip oluşturulamadı (${response.status})`);
-        }
-        toast.success('Coinflip oluşturuldu', {
-          description: `${side} · ${formatCC(betCC)} CC · rakip bekleniyor`,
-        });
-      } catch (err) {
-        credit(betCC);
-        const msg = err instanceof Error ? err.message : 'Coinflip oluşturulamadı.';
-        setError(msg);
-        toast.error(msg);
-      } finally {
-        setCreating(false);
-      }
-    },
-    [identity, balance, debit, credit],
-  );
-
-  const join = useCallback(
-    async (cf: CoinflipSerialised) => {
-      if (identity === null) return;
-      const bet = BigInt(cf.betCC);
-      if (bet > balance) {
-        setError('Yetersiz bakiye.');
-        toast.error('Yetersiz bakiye.');
-        return;
-      }
-      setError(null);
-      setBusyId(cf.id);
-      const ok = debit(bet);
-      if (!ok) {
-        setBusyId(null);
-        setError('Bakiye çekilemedi.');
-        return;
-      }
-      try {
-        const response = await fetch('/api/games/coinflip/join', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            playerId: identity.playerId,
-            username: identity.username,
-            coinflipId: cf.id,
-          }),
-        });
-        if (!response.ok) {
-          const data = (await response.json().catch(() => ({}))) as { error?: string };
-          throw new Error(data.error ?? `Katılım reddedildi (${response.status})`);
-        }
-        toast(`Coinflip’e katıldın`, {
-          description: `${cf.side === 'T' ? 'CT' : 'T'} · ${formatCC(bet)} CC`,
-        });
-      } catch (err) {
+    try {
+      const res = await fetch('/api/games/coinflip/create', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          playerId: identity.playerId,
+          username: identity.username,
+          side,
+          betCC: bet.toString(),
+        }),
+      });
+      if (!res.ok) {
         credit(bet);
-        const msg = err instanceof Error ? err.message : 'Katılım başarısız.';
-        setError(msg);
-        toast.error(msg);
-      } finally {
-        setBusyId(null);
+        const json = (await res.json().catch(() => ({}))) as { error?: string };
+        console.warn('[coinflip] create failed', json.error);
+        return;
       }
-    },
-    [identity, balance, debit, credit],
-  );
+      sfxCreate();
+    } catch (err) {
+      credit(bet);
+      console.warn('[coinflip] create error', err);
+    } finally {
+      setCreating(false);
+    }
+  }, [identity, betInput, balance, side, creating, debit, credit]);
 
-  const onOpenDetail = useCallback((cf: CoinflipSerialised) => {
-    setDetail(cf);
-    setDetailOpen(true);
+  const handleJoin = useCallback(async (coinflipId: string) => {
+    if (identity === null || joining !== null) return;
+    if (snap === null) return;
+    const target = snap.open.find((cf) => cf.id === coinflipId);
+    if (target === undefined) return;
+    const bet = BigInt(target.betCC);
+    if (bet > balance) return;
+
+    setJoining(coinflipId);
+    unlockAudio();
+
+    if (!debit(bet)) {
+      setJoining(null);
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/games/coinflip/join', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          playerId: identity.playerId,
+          username: identity.username,
+          coinflipId,
+        }),
+      });
+      if (!res.ok) {
+        credit(bet);
+        return;
+      }
+      sfxJoin();
+      setOverlayId(coinflipId);
+    } catch {
+      credit(bet);
+    } finally {
+      setJoining(null);
+    }
+  }, [identity, snap, balance, joining, debit, credit]);
+
+  const handleToggleMute = useCallback(() => {
+    setMutedState((prev) => {
+      const next = !prev;
+      setMuted(next);
+      return next;
+    });
   }, []);
 
-  const stats = useMemo(() => {
-    if (snap === null)
-      return {
-        biggest: 0n,
-        settledToday: 0,
-      };
-    const todayStart = startOfTodayMs();
-    let biggest = 0n;
-    let settledToday = 0;
-    for (const cf of snap.recent) {
-      if (cf.result === null) continue;
-      const payout = BigInt(cf.result.payoutCC);
-      if (payout > biggest) biggest = payout;
-      if ((cf.settledAt ?? 0) >= todayStart) settledToday += 1;
-    }
-    return { biggest, settledToday };
-  }, [snap]);
+  const myPlayerId = identity?.playerId ?? '';
+  const openList = snap?.open ?? [];
+  const activeList = snap?.active ?? [];
+  const recentList = snap?.recent ?? [];
+  const hasAny = openList.length + activeList.length > 0;
 
-  const historyItems: HistoryStripItem[] = useMemo(() => {
-    if (snap === null || identity === null) return [];
-    return snap.recent
-      .filter((cf) => cf.result !== null)
-      .map((cf) => {
-        const iAmCreator = cf.createdBy.playerId === identity.playerId;
-        const iAmOpponent = cf.opponent?.playerId === identity.playerId;
-        const involved = iAmCreator || iAmOpponent;
-        const iWon = involved ? cf.result!.winnerId === identity.playerId : null;
-        const winnerIsCreator = cf.result!.winnerId === cf.createdBy.playerId;
-        return {
-          coinflipId: cf.id,
-          winnerSide: cf.result!.winnerSide,
-          winnerUsername: winnerIsCreator
-            ? cf.createdBy.username
-            : cf.opponent?.username ?? 'Rakip',
-          winnerId: cf.result!.winnerId,
-          loserUsername: winnerIsCreator ? cf.opponent?.username ?? '—' : cf.createdBy.username,
-          betCC: BigInt(cf.betCC),
-          payoutCC: BigInt(cf.result!.payoutCC),
-          iWon,
-          endedAt: cf.settledAt ?? 0,
-        };
-      });
-  }, [snap, identity]);
-
-  const fightMs = snap?.timings?.fightMs ?? DEFAULT_FIGHT_MS;
+  const overlayCf = useMemo(() => {
+    if (overlayId === null || snap === null) return null;
+    return (
+      snap.active.find((cf) => cf.id === overlayId) ??
+      snap.recent.find((cf) => cf.id === overlayId) ??
+      null
+    );
+  }, [snap, overlayId]);
 
   return (
-    <section className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <Link
-          href="/"
-          className="inline-flex items-center gap-1 text-sm text-[color:var(--color-label-secondary)] hover:text-[color:var(--color-label-primary)]"
-        >
-          <ChevronLeft className="h-4 w-4" aria-hidden />
-          Tüm oyunlar
-        </Link>
-        <div className="flex items-center gap-2">
-          <Badge size="sm" tone="accent">
-            Coinflip · 1v1 · Beta
-          </Badge>
-          <ProvablyFairTag />
-        </div>
-      </div>
-
-      <Card variant="solid" padding="sm" radius="md">
-        <HistoryStrip rounds={historyItems} onSelect={(item) => {
-          const cf = snap?.recent.find((c) => c.id === item.coinflipId);
-          if (cf !== undefined) onOpenDetail(cf);
-        }} />
-      </Card>
-
-      <StatsStrip
-        openCount={snap?.open.length ?? 0}
-        fightingCount={snap?.active.length ?? 0}
-        settledToday={stats.settledToday}
-        biggestPayoutCC={stats.biggest}
-        hasMyActive={myActiveCoinflip !== null}
+    <div className="mx-auto flex w-full max-w-[1180px] flex-col gap-4 px-4 pb-12 pt-4 sm:px-6">
+      <Hero
+        muted={muted}
+        onToggleMute={handleToggleMute}
+        openCount={openList.length}
+        activeCount={activeList.length}
       />
 
-      <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
-        <div className="space-y-3">
-          {myActiveCoinflip !== null && (myActiveCoinflip.state === 'fighting' || myActiveCoinflip.state === 'settled') && (
-            <CoinflipFight
-              cf={myActiveCoinflip}
-              myPlayerId={identity?.playerId ?? null}
-              fightDurationMs={fightMs}
-            />
+      <div className="grid gap-4 lg:grid-cols-[320px_minmax(0,1fr)]">
+        <CreateForm
+          side={side}
+          onChangeSide={setSide}
+          betInput={betInput}
+          onChangeBet={setBetInput}
+          balanceCC={balance}
+          signedIn={identity !== null}
+          onCreate={handleCreate}
+          disabled={creating}
+        />
+
+        <div className="flex flex-col gap-4">
+          {activeList.length > 0 && (
+            <Section
+              title="Canlı Maçlar"
+              icon={<span className="inline-block size-2 animate-pulse rounded-full" style={{ background: '#f43f5e' }} />}
+              count={activeList.length}
+              color="#f43f5e"
+            >
+              <div className="flex flex-col gap-2">
+                {activeList.map((cf) => (
+                  <CoinflipCard
+                    key={cf.id}
+                    data={toCardData(cf)}
+                    myPlayerId={myPlayerId}
+                    canJoin={false}
+                    onJoin={() => {}}
+                    onWatch={(id) => setOverlayId(id)}
+                  />
+                ))}
+              </div>
+            </Section>
           )}
 
-          <div className="flex items-center gap-1.5 overflow-x-auto" style={{ scrollbarWidth: 'none' }}>
-            <TabButton active={tab === 'open'} onClick={() => setTab('open')} count={snap?.open.length ?? 0}>
-              Açık
-            </TabButton>
-            <TabButton active={tab === 'fighting'} onClick={() => setTab('fighting')} count={snap?.active.length ?? 0} pulse>
-              Aktif
-            </TabButton>
-            <TabButton active={tab === 'settled'} onClick={() => setTab('settled')} count={snap?.recent.length ?? 0}>
-              Bitenler
-            </TabButton>
-          </div>
-
-          <LobbyGrid
-            tab={tab}
-            open={snap?.open ?? []}
-            active={snap?.active ?? []}
-            recent={snap?.recent ?? []}
-            myPlayerId={identity?.playerId ?? null}
-            busyId={busyId}
-            onJoin={join}
-            onOpenDetail={onOpenDetail}
-          />
-
-          {error !== null && (
-            <div className="rounded-[--radius-md] border border-[color:var(--color-system-red)]/40 bg-[color:var(--color-system-red)]/10 px-3 py-2 text-center text-sm text-[color:var(--color-system-red)]">
-              {error}
-            </div>
+          {openList.length > 0 && (
+            <Section
+              title="Rakip Bekleyen"
+              icon={<Users size={14} />}
+              count={openList.length}
+              color="rgba(255,255,255,0.5)"
+            >
+              <div className="flex flex-col gap-2">
+                {openList.map((cf) => (
+                  <CoinflipCard
+                    key={cf.id}
+                    data={toCardData(cf)}
+                    myPlayerId={myPlayerId}
+                    canJoin={BigInt(cf.betCC) <= balance && joining === null}
+                    onJoin={handleJoin}
+                  />
+                ))}
+              </div>
+            </Section>
           )}
-        </div>
 
-        <div className="space-y-3">
-          <CreateForm
-            balance={balance}
-            disabled={identity === null}
-            submitting={creating}
-            onSubmit={create}
-          />
-          <YouCard identity={identity} balance={balance} />
-          <PersonalStats />
+          {!hasAny && <EmptyLobby />}
+
+          {recentList.length > 0 && (
+            <Section
+              title="Biten"
+              icon={<Zap size={14} />}
+              count={recentList.length}
+              color="rgba(255,255,255,0.5)"
+            >
+              <div className="flex flex-col gap-2">
+                {recentList.slice(0, 8).map((cf) => (
+                  <CoinflipCard
+                    key={cf.id}
+                    data={toCardData(cf)}
+                    myPlayerId={myPlayerId}
+                    canJoin={false}
+                    onJoin={() => {}}
+                  />
+                ))}
+              </div>
+            </Section>
+          )}
         </div>
       </div>
 
-      <RoundDetailModal open={detailOpen} onOpenChange={setDetailOpen} cf={detail} />
+      {overlayCf !== null && identity !== null && (
+        <FightOverlay
+          open={overlayId !== null}
+          onClose={() => setOverlayId(null)}
+          betCC={overlayCf.betCC}
+          creator={{
+            playerId: overlayCf.createdBy.playerId,
+            username: overlayCf.createdBy.username,
+            side: overlayCf.side,
+          }}
+          opponent={
+            overlayCf.opponent === null
+              ? null
+              : {
+                  playerId: overlayCf.opponent.playerId,
+                  username: overlayCf.opponent.username,
+                  side: overlayCf.side === 'T' ? 'CT' : 'T',
+                }
+          }
+          state={overlayCf.state === 'fighting' ? 'fighting' : 'settled'}
+          result={
+            overlayCf.result === null
+              ? null
+              : {
+                  winnerSide: overlayCf.result.winnerSide,
+                  winnerId: overlayCf.result.winnerId,
+                  payoutCC: overlayCf.result.payoutCC,
+                }
+          }
+          myPlayerId={identity.playerId}
+        />
+      )}
+    </div>
+  );
+}
+
+function Hero({
+  muted, onToggleMute, openCount, activeCount,
+}: {
+  muted: boolean;
+  onToggleMute: () => void;
+  openCount: number;
+  activeCount: number;
+}) {
+  return (
+    <section
+      className="relative flex min-h-[200px] flex-wrap items-end justify-between gap-3 overflow-hidden rounded-2xl border p-6 sm:p-7"
+      style={{
+        borderColor: 'rgba(255,255,255,0.06)',
+        background: '#13161c',
+      }}
+    >
+      <Image
+        src="/scenes/coinflip-hero.jpg"
+        alt=""
+        aria-hidden
+        fill
+        priority
+        sizes="(max-width: 1280px) 100vw, 1180px"
+        className="object-cover"
+        style={{ opacity: 0.55, objectPosition: 'right center' }}
+      />
+      <div
+        className="pointer-events-none absolute inset-0"
+        style={{
+          background:
+            'linear-gradient(90deg, rgba(11,13,18,0.96) 0%, rgba(11,13,18,0.82) 35%, rgba(11,13,18,0.45) 65%, rgba(11,13,18,0.2) 100%)',
+        }}
+      />
+
+      <div className="relative z-[1] flex flex-col gap-2">
+        <div
+          className="inline-flex w-fit items-center gap-2 rounded-full border px-3 py-0.5 text-[10px] font-bold uppercase tracking-widest"
+          style={{
+            borderColor: 'rgba(16,185,129,0.5)',
+            color: '#34d399',
+            background: 'rgba(16,185,129,0.10)',
+          }}
+        >
+          <Swords size={11} /> 1v1 · %50/50 · Provably Fair
+        </div>
+        <h1
+          className="uppercase leading-none"
+          style={{
+            color: 'rgba(255,255,255,0.96)',
+            fontFamily: 'var(--font-display), sans-serif',
+            fontWeight: 700,
+            fontSize: 56,
+            letterSpacing: '0.01em',
+          }}
+        >
+          Coinflip
+        </h1>
+        <p className="mt-1 max-w-[480px] text-[13px]" style={{ color: 'rgba(255,255,255,0.65)' }}>
+          T (turuncu) vs CT (mavi). Tarafını seç, bahisini koy, rakibini bekle. Kazanan toplam potu alır.
+        </p>
+        <div className="mt-1 flex items-center gap-3 text-[11px]" style={{ color: 'rgba(255,255,255,0.5)' }}>
+          <span className="inline-flex items-center gap-1">
+            <span className="inline-block size-1.5 animate-pulse rounded-full" style={{ background: '#f43f5e' }} />
+            <span className="font-semibold tabular-nums" style={{ color: 'rgba(255,255,255,0.85)' }}>{activeCount}</span> canlı
+          </span>
+          <span>·</span>
+          <span>
+            <span className="font-semibold tabular-nums" style={{ color: 'rgba(255,255,255,0.85)' }}>{openCount}</span> rakip bekleyen
+          </span>
+        </div>
+      </div>
+
+      <button
+        type="button"
+        onClick={onToggleMute}
+        className="relative z-[1] inline-flex h-9 w-9 items-center justify-center rounded-lg border transition-colors hover:border-white/30"
+        style={{
+          borderColor: 'rgba(255,255,255,0.14)',
+          background: 'rgba(0,0,0,0.4)',
+          color: 'rgba(255,255,255,0.75)',
+        }}
+        aria-label={muted ? 'Sesi aç' : 'Sesi kapat'}
+      >
+        {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+      </button>
     </section>
   );
 }
 
-function TabButton({
-  active,
-  onClick,
-  count,
-  pulse,
-  children,
+function Section({
+  title, icon, count, color, children,
 }: {
-  active: boolean;
-  onClick: () => void;
+  title: string;
+  icon: React.ReactNode;
   count: number;
-  pulse?: boolean;
+  color: string;
   children: React.ReactNode;
 }) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`flex h-8 shrink-0 items-center gap-1.5 rounded-[--radius-sm] px-3 text-[12px] font-semibold transition ${
-        active
-          ? 'bg-[color:var(--color-accent)] text-white'
-          : 'border border-[color:var(--color-separator)] bg-[color:var(--color-surface-secondary)] text-[color:var(--color-label-secondary)] hover:text-[color:var(--color-label-primary)]'
-      }`}
-      aria-pressed={active}
-    >
+    <section>
+      <h2 className="mb-2 flex items-center gap-2 text-[11px] font-bold uppercase tracking-widest" style={{ color }}>
+        {icon} {title} · {count}
+      </h2>
       {children}
-      <span
-        className={`flex h-5 min-w-[20px] items-center justify-center rounded-full px-1.5 text-[10px] tabular-nums ${
-          active
-            ? 'bg-white/20 text-white'
-            : 'bg-[color:var(--color-surface-tertiary)] text-[color:var(--color-label-secondary)]'
-        } ${pulse === true && count > 0 ? 'animate-pulse' : ''}`}
-      >
-        {count}
-      </span>
-    </button>
+    </section>
   );
 }
 
-function YouCard({ identity, balance }: { identity: CrashIdentity | null; balance: bigint }) {
-  if (identity === null) return null;
+function EmptyLobby() {
   return (
-    <Card variant="solid" padding="md" radius="lg" className="flex items-center gap-3">
-      <Avatar seed={identity.playerId} name={identity.username} size={44} ring="accent" />
-      <div className="min-w-0 flex-1">
-        <div className="truncate text-[14px] font-semibold text-[color:var(--color-label-primary)]">
-          {identity.username}
+    <div
+      className="relative overflow-hidden rounded-2xl border border-dashed p-12 text-center"
+      style={{ borderColor: 'rgba(255,255,255,0.08)', minHeight: 280 }}
+    >
+      <Image
+        src="/scenes/coinflip-empty.jpg"
+        alt=""
+        aria-hidden
+        fill
+        sizes="(max-width: 1280px) 100vw, 800px"
+        className="object-cover"
+        style={{ opacity: 0.35 }}
+      />
+      <div
+        className="pointer-events-none absolute inset-0"
+        style={{ background: 'linear-gradient(180deg, rgba(11,13,18,0.55) 0%, rgba(11,13,18,0.85) 100%)' }}
+      />
+      <div className="relative z-[1] flex flex-col items-center gap-2">
+        <Trophy size={28} style={{ color: 'rgba(255,255,255,0.45)' }} />
+        <div className="text-[15px] font-bold" style={{ color: 'rgba(255,255,255,0.92)' }}>
+          Şu an aktif maç yok
         </div>
-        <div className="text-[11px] text-[color:var(--color-label-secondary)]">Free Play oturumu</div>
+        <div className="text-[12px]" style={{ color: 'rgba(255,255,255,0.55)' }}>
+          İlk maçı sen kur, rakip bekleyecek.
+        </div>
       </div>
-      <div className="text-right">
-        <div className="text-[9px] font-semibold uppercase tracking-wider text-[color:var(--color-label-tertiary)]">
-          Bakiye
-        </div>
-        <div className="text-[14px] font-semibold tabular-nums text-[color:var(--color-label-primary)]">
-          {formatCC(balance)} CC
-        </div>
-      </div>
-    </Card>
+    </div>
   );
-}
-
-function ProvablyFairTag() {
-  return (
-    <span className="inline-flex items-center gap-1 rounded-[--radius-md] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-secondary)] px-3 py-1.5 text-xs text-[color:var(--color-label-secondary)]">
-      <ShieldCheck className="h-3.5 w-3.5 text-[color:var(--color-accent)]" aria-hidden />
-      Provably Fair · ilk byte parite
-    </span>
-  );
-}
-
-function startOfTodayMs(): number {
-  const d = new Date();
-  d.setHours(0, 0, 0, 0);
-  return d.getTime();
 }

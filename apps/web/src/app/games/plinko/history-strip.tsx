@@ -1,70 +1,72 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
 import { plinkoTier } from '@crazycase/game-plinko';
-import { cn } from '@crazycase/ui/lib/cn';
-import type { PlinkoRoundStat } from '@/lib/plinko-stats';
 
-const TIER_COLOR: Record<ReturnType<typeof plinkoTier>, string> = {
-  red: 'var(--color-system-red)',
-  orange: 'var(--color-system-orange)',
-  yellow: 'var(--color-system-yellow)',
-  green: 'var(--color-system-green)',
-  blue: 'var(--color-accent)',
-};
-
-interface Props {
-  rounds: PlinkoRoundStat[];
-  onSelect: (round: PlinkoRoundStat) => void;
+export interface HistoryItem {
+  id: number;
+  multiplier: number;
 }
 
-export function HistoryStrip({ rounds, onSelect }: Props) {
-  const scrollRef = useRef<HTMLDivElement | null>(null);
+interface Props {
+  items: HistoryItem[];
+}
 
-  useEffect(() => {
-    if (scrollRef.current === null) return;
-    scrollRef.current.scrollTo({ left: 0, behavior: 'smooth' });
-  }, [rounds.length]);
+const TIER_BG: Record<ReturnType<typeof plinkoTier>, string> = {
+  red: '#dc2626',
+  orange: '#ea580c',
+  yellow: '#f5b300',
+  green: '#16a34a',
+  blue: '#2861ff',
+};
+const TIER_FG: Record<ReturnType<typeof plinkoTier>, string> = {
+  red: '#fff', orange: '#fff', yellow: '#3a1f00', green: '#fff', blue: '#fff',
+};
 
-  if (rounds.length === 0) {
+function formatMult(m: number): string {
+  if (m >= 10) return m.toFixed(0);
+  if (m >= 1) return m.toFixed(1);
+  return m.toFixed(2).replace(/0$/, '');
+}
+
+export function HistoryStrip({ items }: Props) {
+  if (items.length === 0) {
     return (
-      <div className="flex h-10 items-center px-2 text-[11px] uppercase tracking-wider text-[color:var(--color-label-tertiary)]">
-        Henüz round yok
+      <div
+        className="flex items-center gap-2 text-[11px] font-semibold uppercase"
+        style={{ letterSpacing: '0.10em', color: 'var(--color-label-tertiary)' }}
+      >
+        <span
+          className="inline-grid size-[24px] place-items-center rounded-full text-[12px]"
+          style={{
+            background: 'var(--color-surface-primary)',
+            border: '1px solid var(--color-border-subtle)',
+            color: 'var(--color-label-secondary)',
+          }}
+        >
+          ↻
+        </span>
+        İlk drop bekleniyor…
       </div>
     );
   }
-
   return (
-    <div
-      ref={scrollRef}
-      className="flex h-10 items-center gap-1.5 overflow-x-auto"
-      style={{ scrollbarWidth: 'none' }}
-    >
-      {rounds.map((round) => (
-        <Pill key={round.roundId} round={round} onClick={() => onSelect(round)} />
-      ))}
+    <div className="flex flex-wrap items-start gap-1.5">
+      {items.slice(0, 40).map((it) => {
+        const tier = plinkoTier(it.multiplier);
+        return (
+          <span
+            key={it.id}
+            className="grid h-[28px] min-w-[44px] place-items-center rounded-[7px] px-2 text-[11px] font-bold tabular-nums"
+            style={{
+              background: TIER_BG[tier],
+              color: TIER_FG[tier],
+              boxShadow: '0 2px 6px rgba(20,25,35,0.10)',
+            }}
+          >
+            {formatMult(it.multiplier)}×
+          </span>
+        );
+      })}
     </div>
-  );
-}
-
-function Pill({ round, onClick }: { round: PlinkoRoundStat; onClick: () => void }) {
-  const color = TIER_COLOR[plinkoTier(round.multiplier)];
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={cn(
-        'flex h-8 shrink-0 items-center rounded-[--radius-sm] px-2.5 text-[12px] font-semibold tabular-nums transition',
-        'cursor-pointer hover:scale-[1.05]',
-      )}
-      style={{
-        backgroundColor: `${color}1f`,
-        color,
-        boxShadow: `inset 0 0 0 1px ${color}33`,
-      }}
-      title="Round detayını aç"
-    >
-      {round.multiplier.toFixed(2)}×
-    </button>
   );
 }

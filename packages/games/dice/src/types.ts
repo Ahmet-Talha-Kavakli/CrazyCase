@@ -1,48 +1,49 @@
-import type { CC } from '@crazycase/core';
+import type { CC } from './deps';
 
 /**
- * Dice (Hi-Lo) is single-player and on-demand. The player picks a target T (with
- * two-decimal precision, in the range [2.00, 98.00]) and a direction:
+ * Classic 6-sided dice — single number guess.
  *
- *   - "under" — player wins if the roll < T. Win probability = T / 100.
- *   - "over"  — player wins if the roll > T. Win probability = (100 - T) / 100.
+ * The server rolls a uniform integer in [1, 6]. The player picks a `guess`
+ * (1..6). The bet wins when roll === guess.
  *
- * The roll itself is a uniform float in [0, 100) with two-decimal display
- * precision; full-precision math (six fractional decimals) is used internally
- * so the boundary comparison is unambiguous (the displayed value never lies).
+ *   winChance = 1/6 ≈ 16.6667%
+ *   multiplier = 6 * (1 - HOUSE_EDGE/100)
  *
- * Multiplier = 99 / probability% — a 1% house edge baked in, identical to
- * Stake / Roobet / CSGOEmpire's standard. (Stake quotes "1× = 99% return" for
- * the 50/50 roll; that's exactly the same edge.)
- *
- * The engine is *stateless*: it takes a DiceInput plus a PF seed bundle and
- * emits a deterministic DiceResult. There are no in-flight reveals — a Dice
- * round is computed in one shot.
+ * With a 5% house edge (memory: project-wide standard):
+ *   multiplier = 6 * 0.95 = 5.7
  */
-export type DiceDirection = 'under' | 'over';
+
+/** Legacy alias preserved so old imports still compile. */
+export type DiceDirection = 'over' | 'under';
+
+/** House edge percentage. Memory rule: 5% across all games. */
+export const DICE_HOUSE_EDGE_PCT = 5;
+
+/** Valid guesses are integers 1..6. */
+export const DICE_GUESS_MIN = 1;
+export const DICE_GUESS_MAX = 6;
+
+/** Default guess the page opens on. */
+export const DICE_DEFAULT_GUESS = 6;
+
+/** Legacy constants kept for back-compat. Engine no longer uses them. */
+export const DICE_TARGET_MIN = 1;
+export const DICE_TARGET_MAX = 6;
+export const DICE_DEFAULT_TARGET = 6;
+export const DICE_DEFAULT_DIRECTION: DiceDirection = 'over';
 
 export interface DiceInput {
-  /** Wager in CC. */
   betCC: CC;
-  /**
-   * Target threshold, expressed in the same [0, 100) units as the roll. Two
-   * decimal precision. Must satisfy {@link DICE_MIN_TARGET} ≤ target ≤
-   * {@link DICE_MAX_TARGET} for the chosen direction (see engine validation).
-   */
-  target: number;
-  /** Either "under" (win if roll < target) or "over" (win if roll > target). */
-  direction: DiceDirection;
+  /** Integer guess in [1, 6]. */
+  guess: number;
 }
 
 export interface DiceResult {
-  /** Uniform float in [0, 100). Displayed at two decimals but stored at full precision. */
+  /** Rolled integer in [1, 6]. */
   roll: number;
-  /** Whether the player's pick won. */
+  guess: number;
   won: boolean;
-  /** The contract multiplier for the picked (target, direction). 1.00 on loss for payout math. */
+  winChance: number;
   multiplier: number;
-  /** Win probability in the [0, 1] range (matches the displayed % when ×100). */
-  probability: number;
-  /** Payout in CC. 0 on loss; bet × multiplier (truncated to integer CC) on win. */
   payoutCC: CC;
 }

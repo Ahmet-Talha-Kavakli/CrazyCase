@@ -19,7 +19,6 @@
     "@crazycase/game-coinflip": "workspace:*",
     "@crazycase/game-contracts": "workspace:*",
     "@crazycase/game-crash": "workspace:*",
-    "@crazycase/game-crash-plus": "workspace:*",
     "@crazycase/game-dice": "workspace:*",
     "@crazycase/game-lava": "workspace:*",
     "@crazycase/game-mines": "workspace:*",
@@ -28,7 +27,6 @@
     "@crazycase/game-slot": "workspace:*",
     "@crazycase/game-tower": "workspace:*",
     "@crazycase/game-upgrader": "workspace:*",
-    "@crazycase/game-wheel": "workspace:*",
     "@crazycase/provably-fair": "workspace:*"
   },
   "devDependencies": {

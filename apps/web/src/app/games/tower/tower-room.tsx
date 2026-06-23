@@ -1,769 +1,773 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import Link from 'next/link';
-import { ChevronLeft, Flame, ShieldCheck, Sparkles } from 'lucide-react';
-import { toast } from 'sonner';
+import Image from 'next/image';
 import {
-  floorMultiplier,
+  TOWER_DEFAULT_DIFFICULTY,
   TOWER_DIFFICULTY_CONFIG,
-  towerMaxMultiplier,
+  TOWER_HEIGHT,
+  floorMultiplier,
   towerMultiplier,
   type TowerDifficulty,
 } from '@crazycase/game-tower';
-import { Card } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
-import { Heading } from '@/components/ui/typography';
 import { useWallet } from '@/lib/store';
-import { useTowerStats, type TowerRoundStat } from '@/lib/tower-stats';
-import { formatCC } from '@/lib/format';
-import { TowerGrid } from './tower-grid';
-import { BetPanel, type TowerPhase } from './bet-panel';
-import { HistoryStrip } from './history-strip';
-import { PersonalStats } from './personal-stats';
-import { RoundDetailModal } from './round-detail-modal';
+import { useTowerStats } from '@/lib/tower-stats';
+import { InventorySelectionProvider } from '@/lib/inventory-selection-context';
+import { formatUsd } from '@/lib/format';
+import { CrashFX, type CrashFXHandle } from '../crash/crash-fx';
+import { TowerBoard } from './tower-board';
+import type { TileVisual } from './tower-tile';
+import { TowerBetPanel, type BetMode, type PanelPhase } from './bet-panel';
+import { TowerHistoryStrip, type TowerHistoryItem } from './history-strip';
+import { getOrCreateTowerIdentity, type TowerIdentity } from './tower-identity';
+import { playSound, setMuted } from './tower-audio';
+import './tower.css';
 
-interface Session {
-  sessionId: string;
-  serverSeedHash: string;
-  nonce: number;
-}
+const BIG_WIN_MULTIPLIER = 5;
 
-interface StartResponse {
-  roundId: string;
-  difficulty: TowerDifficulty;
-  rows: number;
-  cols: number;
-  minesPerRow: number;
-  nonce: number;
-  serverSeedHash: string;
-  currentMultiplier: number;
-  nextMultiplier: number;
-  maxMultiplier: number;
-}
-
-interface RevealResponse {
-  roundId: string;
-  rowIndex: number;
-  columnIndex: number;
-  revealed: number[];
-  isMine: boolean;
-  busted: boolean;
-  level: number;
-  currentMultiplier: number;
-  nextMultiplier: number | null;
-  maxMultiplier: number;
-  toppedOut: boolean;
-  layout: number[][] | null;
-  clientSeed: string | null;
-  revealedServerSeed: string | null;
-  rngRaw: string | null;
-  payoutCC: string | null;
-}
-
-interface CashoutResponse {
-  roundId: string;
-  betCC: string;
-  payoutCC: string;
-  multiplier: number;
-  level: number;
-  difficulty: TowerDifficulty;
-  layout: number[][];
-  revealed: number[];
-  clientSeed: string;
-  revealedServerSeed: string;
-  serverSeedHash: string;
-  nonce: number;
-  rngRaw: string;
+/**
+ * Map server pool rarity (which can include knife/glove) onto the local
+ * inventory rarity enum (covert is the closest fit for the gold-tier slots).
+ */
+function mapPoolRarity(r: string): 'milspec' | 'restricted' | 'classified' | 'covert' {
+  switch (r) {
+    case 'milspec': return 'milspec';
+    case 'restricted': return 'restricted';
+    case 'classified': return 'classified';
+    case 'covert':
+    case 'knife':
+    case 'glove':
+      return 'covert';
+    default: return 'restricted';
+  }
 }
 
 interface ActiveRound {
   roundId: string;
-  betCC: bigint;
   difficulty: TowerDifficulty;
-  revealed: number[];
-  busted: boolean;
-  cashedOut: boolean;
-  toppedOut: boolean;
-  knownLayout: number[][] | null;
+  width: number;
+  betCC: bigint;
+  mode: BetMode;
+  /** Player picks per row (length = number of rows attempted). */
+  picks: number[];
+  /** Trap column for rows the client knows about — null = unknown. */
+  knownRowTraps: (number | null)[];
   currentMultiplier: number;
   nextMultiplier: number | null;
   maxMultiplier: number;
-  level: number;
+  busted: boolean;
+  /** Full trap layout — only set after bust/cashout. */
+  traps: number[] | null;
+  serverSeedHash: string;
+  clientSeed: string;
   nonce: number;
+  startedAt: number;
+  endedAt: number | null;
+  cashedOut: boolean;
+  finalMultiplier: number;
+  payoutCC: bigint;
+  revealedServerSeed: string | null;
+  rngRaw: string | null;
 }
 
-const DEFAULT_BET = '100';
-const DEFAULT_DIFFICULTY: TowerDifficulty = 'easy';
+function buildEmptyVisuals(height: number, width: number): TileVisual[][] {
+  return Array.from({ length: height }, () => Array.from({ length: width }, () => 'closed'));
+}
 
 export function TowerRoom() {
   const balanceCC = useWallet((s) => s.balanceCC);
   const initialiseIfNeeded = useWallet((s) => s.initialiseIfNeeded);
   const debit = useWallet((s) => s.debit);
   const credit = useWallet((s) => s.credit);
-  const recordWalletHistory = useWallet((s) => s.recordHistory);
-  const recordTowerStat = useTowerStats((s) => s.recordRound);
-  const history = useTowerStats((s) => s.rounds);
+  const balance = useMemo(() => {
+    try {
+      return BigInt(balanceCC);
+    } catch {
+      return 0n;
+    }
+  }, [balanceCC]);
 
-  const [session, setSession] = useState<Session | null>(null);
-  const [betInput, setBetInput] = useState(DEFAULT_BET);
-  const [difficulty, setDifficulty] = useState<TowerDifficulty>(DEFAULT_DIFFICULTY);
-  const [round, setRound] = useState<ActiveRound | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [selectedRound, setSelectedRound] = useState<TowerRoundStat | null>(null);
-  const [modalOpen, setModalOpen] = useState(false);
-
-  const sessionRequested = useRef(false);
-
+  const [identity, setIdentity] = useState<TowerIdentity | null>(null);
   useEffect(() => {
-    initialiseIfNeeded();
+    setIdentity(getOrCreateTowerIdentity());
+    initialiseIfNeeded?.();
   }, [initialiseIfNeeded]);
 
+  const recordStat = useTowerStats((s) => s.recordRound);
+  const localStats = useTowerStats((s) => s.rounds);
+
+  const [, setServerSeedHash] = useState<string | null>(null);
+  const [, setNonce] = useState<number>(0);
+
+  const [round, setRound] = useState<ActiveRound | null>(null);
+  const [phase, setPhase] = useState<PanelPhase>('idle');
+  const [betInput, setBetInput] = useState<string>('1.00');
+  const [mode, setMode] = useState<BetMode>('cc');
+  const [difficulty, setDifficulty] = useState<TowerDifficulty>(TOWER_DEFAULT_DIFFICULTY);
+  const [muted] = useState<boolean>(false);
+  const [recent, setRecent] = useState<TowerHistoryItem[]>([]);
+  const [shake, setShake] = useState<boolean>(false);
+
+  const inventory = useWallet((s) => s.inventory);
+  const setInventory = useWallet((s) => s.setInventory);
+  const addInventoryItem = useWallet((s) => s.addInventoryItem);
+  const [selectedSkinIds, setSelectedSkinIds] = useState<string[]>([]);
+  const selectedSkinValueCC = useMemo<bigint>(() => {
+    const ids = new Set(selectedSkinIds);
+    return inventory
+      .filter((it) => ids.has(it.instanceId))
+      .reduce<bigint>((sum, it) => sum + it.skin.priceCC, 0n);
+  }, [selectedSkinIds, inventory]);
+  const onClearSkins = useCallback(() => setSelectedSkinIds([]), []);
+
+  const fxRef = useRef<CrashFXHandle | null>(null);
+  const boardRef = useRef<HTMLDivElement | null>(null);
+
+  // ---- Session init -------------------------------------------------------
   useEffect(() => {
-    if (sessionRequested.current) return;
-    sessionRequested.current = true;
-    fetch('/api/games/tower/session/init', { method: 'POST' })
-      .then((r) => r.json() as Promise<Session>)
-      .then(setSession)
-      .catch(() => setError('Provably Fair oturumu açılamadı. Sayfayı yenile.'));
-  }, []);
-
-  const phase: TowerPhase = useMemo(() => {
-    if (round === null) return 'idle';
-    if (round.busted) return 'busted';
-    if (round.cashedOut) return 'cashed';
-    return 'running';
-  }, [round]);
-
-  const balance = BigInt(balanceCC);
-
-  // Idle previews — based on the difficulty selector.
-  const idlePreviewMax = useMemo(
-    () => floorMultiplier(towerMaxMultiplier(difficulty)),
-    [difficulty],
-  );
-  const idleNext = useMemo(() => floorMultiplier(towerMultiplier(1, difficulty)), [difficulty]);
-  const idleCfg = TOWER_DIFFICULTY_CONFIG[difficulty];
-
-  const activeDifficulty = round !== null ? round.difficulty : difficulty;
-  const displayCurrent = round !== null ? round.currentMultiplier : 1.0;
-  const displayNext = round !== null ? round.nextMultiplier : idleNext;
-  const displayMax = round !== null ? round.maxMultiplier : idlePreviewMax;
-
-  const potentialPayoutCC = useMemo(() => {
-    if (round === null) return 0n;
-    return (round.betCC * BigInt(Math.round(round.currentMultiplier * 100))) / 100n;
-  }, [round]);
-
-  const canCashout = phase === 'running' && round !== null && round.level > 0;
-
-  // ─── Actions ─────────────────────────────────────────────────────────────
-
-  const start = useCallback(async () => {
-    if (session === null || busy) return;
-    if (phase !== 'idle') return;
-    setError(null);
-
-    const bet = parsePositiveBigInt(betInput);
-    if (bet === null) {
-      setError('Geçerli bir bahis miktarı gir.');
-      return;
-    }
-    if (bet < 10n) {
-      setError('En düşük bahis 10 CC.');
-      return;
-    }
-    if (bet > balance) {
-      setError('Yetersiz bakiye.');
-      return;
-    }
-
-    setBusy(true);
-    const debited = debit(bet);
-    if (!debited) {
-      setBusy(false);
-      setError('Bakiye çekilemedi.');
-      return;
-    }
-
-    try {
-      const response = await fetch('/api/games/tower/round/start', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          sessionId: session.sessionId,
-          betCC: bet.toString(),
-          difficulty,
-        }),
-      });
-      if (!response.ok) {
-        const data = (await response.json().catch(() => ({}))) as { error?: string };
-        throw new Error(data.error ?? `Round başlatılamadı (${response.status})`);
-      }
-      const data = (await response.json()) as StartResponse;
-      setRound({
-        roundId: data.roundId,
-        betCC: bet,
-        difficulty: data.difficulty,
-        revealed: [],
-        busted: false,
-        cashedOut: false,
-        toppedOut: false,
-        knownLayout: null,
-        currentMultiplier: data.currentMultiplier,
-        nextMultiplier: data.nextMultiplier,
-        maxMultiplier: data.maxMultiplier,
-        level: 0,
-        nonce: data.nonce,
-      });
-      setSession((s) => (s !== null ? { ...s, nonce: data.nonce } : s));
-    } catch (err) {
-      credit(bet);
-      setError(err instanceof Error ? err.message : 'Round başlatılamadı.');
-    } finally {
-      setBusy(false);
-    }
-  }, [session, busy, phase, betInput, balance, difficulty, debit, credit]);
-
-  const onTileClick = useCallback(
-    async (rowIndex: number, columnIndex: number) => {
-      if (session === null || round === null || busy) return;
-      if (phase !== 'running') return;
-      if (rowIndex !== round.level) return;
-
-      setError(null);
-      setBusy(true);
+    if (identity === null) return;
+    let cancelled = false;
+    void (async () => {
       try {
-        const response = await fetch('/api/games/tower/round/reveal', {
+        const probe = await fetch('/api/games/tower/session/init', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
-            sessionId: session.sessionId,
-            roundId: round.roundId,
-            rowIndex,
-            columnIndex,
+            clientPlayerId: identity.playerId,
+            clientUsername: identity.username,
           }),
         });
-        if (!response.ok) {
-          const data = (await response.json().catch(() => ({}))) as { error?: string };
-          throw new Error(data.error ?? `Reveal reddedildi (${response.status})`);
-        }
-        const data = (await response.json()) as RevealResponse;
-        const snapshot = round; // capture before setRound
-        setRound((prev) =>
-          prev === null
-            ? prev
-            : {
-                ...prev,
-                revealed: data.revealed,
-                busted: data.busted,
-                cashedOut: data.toppedOut ? true : prev.cashedOut,
-                toppedOut: data.toppedOut,
-                knownLayout: data.busted || data.toppedOut ? data.layout : null,
-                currentMultiplier: data.currentMultiplier,
-                nextMultiplier: data.nextMultiplier,
-                maxMultiplier: data.maxMultiplier,
-                level: data.level,
-              },
-        );
-
-        if (
-          data.busted &&
-          data.layout !== null &&
-          data.clientSeed !== null &&
-          data.revealedServerSeed !== null &&
-          data.rngRaw !== null
-        ) {
-          settleBust({
-            betCC: snapshot.betCC,
-            difficulty: snapshot.difficulty,
-            revealed: data.revealed,
-            layout: data.layout,
-            level: data.level,
-            nonce: snapshot.nonce,
-            clientSeed: data.clientSeed,
-            revealedServerSeed: data.revealedServerSeed,
-            serverSeedHash: session.serverSeedHash,
-            rngRaw: data.rngRaw,
-            roundId: snapshot.roundId,
+        if (!probe.ok) return;
+        const probeJson = (await probe.json()) as {
+          session?: {
+            serverSeedHash: string;
+            clientSeed: string;
+            nonce: number;
+            hasActiveRound: boolean;
+          };
+        };
+        if (cancelled || !probeJson.session) return;
+        let session = probeJson.session;
+        if (session.hasActiveRound) {
+          const rot = await fetch('/api/games/tower/session/init', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              clientPlayerId: identity.playerId,
+              clientUsername: identity.username,
+              rotate: true,
+            }),
           });
-        } else if (
-          data.toppedOut &&
-          data.layout !== null &&
-          data.clientSeed !== null &&
-          data.revealedServerSeed !== null &&
-          data.rngRaw !== null &&
-          data.payoutCC !== null
-        ) {
-          const payout = BigInt(data.payoutCC);
-          credit(payout);
-          settleCashout({
-            betCC: snapshot.betCC,
-            difficulty: snapshot.difficulty,
-            multiplier: data.currentMultiplier,
-            revealed: data.revealed,
-            layout: data.layout,
-            level: data.level,
-            nonce: snapshot.nonce,
-            clientSeed: data.clientSeed,
-            revealedServerSeed: data.revealedServerSeed,
-            serverSeedHash: session.serverSeedHash,
-            rngRaw: data.rngRaw,
-            payoutCC: payout,
-            roundId: snapshot.roundId,
-            kind: 'top-out',
-          });
+          if (rot.ok) {
+            const rj = (await rot.json()) as { session?: typeof session };
+            if (rj.session) session = rj.session;
+          }
         }
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Kare açılamadı.');
-      } finally {
-        setBusy(false);
+        setServerSeedHash(session.serverSeedHash);
+        setNonce(session.nonce);
+      } catch {
+        /* ignore */
       }
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [session, round, busy, phase, credit],
-  );
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [identity]);
 
-  const cashout = useCallback(async () => {
-    if (session === null || round === null || busy) return;
-    if (!canCashout) return;
-    setError(null);
-    setBusy(true);
+  const refreshRecent = useCallback(async () => {
+    if (identity === null) return;
     try {
-      const response = await fetch('/api/games/tower/round/cashout', {
+      const url = `/api/games/tower/recent?limit=20&clientPlayerId=${encodeURIComponent(identity.playerId)}`;
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) return;
+      const json = (await res.json()) as {
+        rounds?: Array<{
+          roundId: string;
+          multiplier: number;
+          difficulty: string;
+          busted: boolean;
+        }>;
+      };
+      if (Array.isArray(json.rounds)) {
+        setRecent(
+          json.rounds.map((r) => ({
+            roundId: r.roundId,
+            multiplier: r.multiplier,
+            busted: r.busted,
+            difficulty: r.difficulty,
+          })),
+        );
+      }
+    } catch {
+      /* ignore */
+    }
+  }, [identity]);
+
+  useEffect(() => {
+    void refreshRecent();
+  }, [refreshRecent]);
+
+  useEffect(() => {
+    setMuted(muted);
+  }, [muted]);
+
+  // ---- Visual derivation ---------------------------------------------------
+  const visuals: TileVisual[][] = useMemo(() => {
+    const width = round?.width ?? TOWER_DIFFICULTY_CONFIG[difficulty].width;
+    const result = buildEmptyVisuals(TOWER_HEIGHT, width);
+    if (round === null) return result;
+    // Walk through the rows we know about.
+    for (let row = 0; row < TOWER_HEIGHT; row++) {
+      const pick = round.picks[row];
+      const knownTrap = round.knownRowTraps[row] ?? null;
+      const isLastWalked = row === round.picks.length - 1;
+      if (pick === undefined) {
+        // Future row — only show as 'idle' for the next active row.
+        const isActive = row === round.picks.length && !round.busted;
+        for (let col = 0; col < width; col++) {
+          result[row]![col] = isActive ? 'idle' : 'closed';
+        }
+        // If we have the full trap layout (post-settlement), reveal it.
+        if (round.traps !== null) {
+          const trap = round.traps[row]!;
+          result[row]![trap] = 'trap';
+        }
+        continue;
+      }
+      // Row was clicked — paint pick + (post-settle) trap.
+      for (let col = 0; col < width; col++) {
+        if (col === pick) {
+          if (round.busted && isLastWalked) {
+            result[row]![col] = 'trap';
+          } else {
+            result[row]![col] = 'safe';
+          }
+        } else if (knownTrap !== null && col === knownTrap && round.busted === false) {
+          // Don't show the trap column on a row the player successfully passed
+          // — the safe row's trap stays hidden until settlement.
+          result[row]![col] = 'closed';
+        } else if (round.traps !== null && round.traps[row] === col) {
+          // After settlement, reveal the trap that would have been.
+          result[row]![col] = 'trap';
+        } else {
+          result[row]![col] = 'cleared';
+        }
+      }
+    }
+    return result;
+  }, [round, difficulty]);
+
+  const rowMultipliers: number[] = useMemo(() => {
+    const diff = round?.difficulty ?? difficulty;
+    return Array.from({ length: TOWER_HEIGHT }, (_, i) =>
+      floorMultiplier(towerMultiplier(i + 1, diff)),
+    );
+  }, [round?.difficulty, difficulty]);
+
+  const activeRow = round !== null && !round.busted && phase === 'running' ? round.picks.length : -1;
+  const safeRows = round?.picks.length ?? 0;
+  const currentMult = round?.currentMultiplier ?? 1;
+  const potential = round
+    ? (round.betCC * BigInt(Math.round(currentMult * 100))) / 100n
+    : 0n;
+
+  // ---- Actions: start -----------------------------------------------------
+  const handleStart = useCallback(async () => {
+    // eslint-disable-next-line no-console
+    console.log('[tower] handleStart fired', {
+      identity: identity?.playerId ?? null,
+      phase,
+      mode,
+      betInput,
+      balance: balance.toString(),
+    });
+    if (identity === null) {
+      // eslint-disable-next-line no-console
+      console.warn('[tower] abort: identity null');
+      return;
+    }
+    if (phase !== 'idle') {
+      // eslint-disable-next-line no-console
+      console.warn('[tower] abort: phase !== idle, phase =', phase);
+      return;
+    }
+
+    const betCC = mode === 'skin' ? selectedSkinValueCC : (parseUsdInput(betInput) ?? 0n);
+    const sourceInventoryId = mode === 'skin' ? (selectedSkinIds[0] ?? null) : null;
+    // eslint-disable-next-line no-console
+    console.log('[tower] parsed betCC =', betCC.toString());
+
+    if (mode === 'cc') {
+      if (betCC < 10n) {
+        // eslint-disable-next-line no-console
+        console.warn('[tower] abort: betCC < 10');
+        return;
+      }
+      if (betCC > balance) {
+        // eslint-disable-next-line no-console
+        console.warn('[tower] abort: betCC > balance');
+        return;
+      }
+      if (!debit(betCC)) {
+        // eslint-disable-next-line no-console
+        console.warn('[tower] abort: debit failed');
+        return;
+      }
+    } else if (sourceInventoryId === null) {
+      // eslint-disable-next-line no-console
+      console.warn('[tower] abort: no skin selected');
+      return;
+    }
+
+    // eslint-disable-next-line no-console
+    console.log('[tower] sending start request…');
+    setPhase('placing');
+    playSound('step');
+
+    try {
+      const res = await fetch('/api/games/tower/round/start', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          sessionId: session.sessionId,
-          roundId: round.roundId,
+          mode,
+          betCC: mode === 'cc' ? betCC.toString() : undefined,
+          sourceInventoryId: mode === 'skin' ? sourceInventoryId : undefined,
+          difficulty,
+          clientPlayerId: identity.playerId,
+          clientUsername: identity.username,
         }),
       });
-      if (!response.ok) {
-        const data = (await response.json().catch(() => ({}))) as { error?: string };
-        throw new Error(data.error ?? `Cashout reddedildi (${response.status})`);
+      if (!res.ok) {
+        const json = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(json.error ?? 'Round başlatılamadı');
       }
-      const data = (await response.json()) as CashoutResponse;
-      const payout = BigInt(data.payoutCC);
-      credit(payout);
-      setRound((prev) =>
-        prev === null
-          ? prev
-          : {
-              ...prev,
-              cashedOut: true,
-              knownLayout: data.layout,
-              currentMultiplier: data.multiplier,
-              nextMultiplier: null,
-            },
-      );
-      settleCashout({
-        betCC: round.betCC,
-        difficulty: data.difficulty,
-        multiplier: data.multiplier,
-        revealed: data.revealed,
-        layout: data.layout,
-        level: data.level,
-        nonce: data.nonce,
-        clientSeed: data.clientSeed,
-        revealedServerSeed: data.revealedServerSeed,
-        serverSeedHash: data.serverSeedHash,
-        rngRaw: data.rngRaw,
-        payoutCC: payout,
-        roundId: data.roundId,
-        kind: 'cashout',
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Cashout başarısız.');
-    } finally {
-      setBusy(false);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session, round, busy, canCashout, credit]);
-
-  const reset = useCallback(() => {
-    setRound(null);
-    setError(null);
-  }, []);
-
-  // ─── Settle helpers (record stats + history + toast) ─────────────────────
-
-  const settleBust = useCallback(
-    (args: {
-      betCC: bigint;
-      difficulty: TowerDifficulty;
-      revealed: number[];
-      layout: number[][];
-      level: number;
-      nonce: number;
-      clientSeed: string;
-      revealedServerSeed: string;
-      serverSeedHash: string;
-      rngRaw: string;
-      roundId: string;
-    }) => {
-      const cfg = TOWER_DIFFICULTY_CONFIG[args.difficulty];
-      const stat: TowerRoundStat = {
-        roundId: args.roundId,
-        betCC: args.betCC.toString(),
-        payoutCC: '0',
-        multiplier: 1.0,
-        difficulty: args.difficulty,
-        rows: cfg.rows,
-        cols: cfg.cols,
-        minesPerRow: cfg.minesPerRow,
-        level: args.level,
-        busted: true,
-        serverSeedHash: args.serverSeedHash,
-        revealedServerSeed: args.revealedServerSeed,
-        clientSeed: args.clientSeed,
-        nonce: args.nonce,
-        rngRaw: args.rngRaw,
-        layout: args.layout,
-        revealed: args.revealed,
-        endedAt: Date.now(),
+      const json = (await res.json()) as {
+        round: {
+          roundId: string;
+          difficulty: TowerDifficulty;
+          mode: BetMode;
+          betCC: string;
+          nonce: number;
+          serverSeedHash: string;
+          clientSeed: string;
+          width: number;
+          height: number;
+          currentMultiplier: number;
+          nextMultiplier: number;
+          maxMultiplier: number;
+        };
       };
-      recordTowerStat(stat);
-      recordWalletHistory({
-        roundId: `tower-${args.roundId}`,
-        gameType: 'tower',
-        caseName: 'Tower',
-        wonSkinName: `Bust · ${args.difficulty} · Level ${args.level}`,
-        wonSkinRarity: 'classified',
-        wonSkinPriceCC: '0',
-        costCC: args.betCC.toString(),
-        serverSeedHash: args.serverSeedHash,
-        clientSeed: args.clientSeed,
-        nonce: args.nonce,
-        rngRaw: args.rngRaw,
-        endedAt: Date.now(),
-      });
-      toast.error('Mayın!', {
-        description: `−${formatCC(args.betCC)} CC · Level ${args.level}`,
-        icon: <Flame className="h-4 w-4 text-[color:var(--color-system-red)]" aria-hidden />,
-      });
-    },
-    [recordTowerStat, recordWalletHistory],
-  );
+      const r = json.round;
+      const stake = BigInt(r.betCC);
 
-  const settleCashout = useCallback(
-    (args: {
-      betCC: bigint;
-      difficulty: TowerDifficulty;
-      multiplier: number;
-      revealed: number[];
-      layout: number[][];
-      level: number;
-      nonce: number;
-      clientSeed: string;
-      revealedServerSeed: string;
-      serverSeedHash: string;
-      rngRaw: string;
-      payoutCC: bigint;
-      roundId: string;
-      kind: 'cashout' | 'top-out';
-    }) => {
-      const cfg = TOWER_DIFFICULTY_CONFIG[args.difficulty];
-      const stat: TowerRoundStat = {
-        roundId: args.roundId,
-        betCC: args.betCC.toString(),
-        payoutCC: args.payoutCC.toString(),
-        multiplier: args.multiplier,
-        difficulty: args.difficulty,
-        rows: cfg.rows,
-        cols: cfg.cols,
-        minesPerRow: cfg.minesPerRow,
-        level: args.level,
+      // Skin mode: the server already DELETEd the source inventory row.
+      // Drop it from the local store so the sidebar updates immediately.
+      if (mode === 'skin' && sourceInventoryId !== null) {
+        setInventory(inventory.filter((it) => it.instanceId !== sourceInventoryId));
+        setSelectedSkinIds([]);
+      }
+
+      setRound({
+        roundId: r.roundId,
+        difficulty: r.difficulty,
+        width: r.width,
+        betCC: stake,
+        mode: r.mode,
+        picks: [],
+        knownRowTraps: Array.from({ length: TOWER_HEIGHT }, () => null),
+        currentMultiplier: r.currentMultiplier,
+        nextMultiplier: r.nextMultiplier,
+        maxMultiplier: r.maxMultiplier,
         busted: false,
-        serverSeedHash: args.serverSeedHash,
-        revealedServerSeed: args.revealedServerSeed,
-        clientSeed: args.clientSeed,
-        nonce: args.nonce,
-        rngRaw: args.rngRaw,
-        layout: args.layout,
-        revealed: args.revealed,
-        endedAt: Date.now(),
-      };
-      recordTowerStat(stat);
-      recordWalletHistory({
-        roundId: `tower-${args.roundId}`,
-        gameType: 'tower',
-        caseName: 'Tower',
-        wonSkinName: `${args.kind === 'top-out' ? 'Topped' : 'Cashed'} · ${args.multiplier.toFixed(2)}× · L${args.level}`,
-        wonSkinRarity: args.kind === 'top-out' ? 'covert' : 'covert',
-        wonSkinPriceCC: args.payoutCC.toString(),
-        costCC: args.betCC.toString(),
-        serverSeedHash: args.serverSeedHash,
-        clientSeed: args.clientSeed,
-        nonce: args.nonce,
-        rngRaw: args.rngRaw,
-        endedAt: Date.now(),
+        traps: null,
+        serverSeedHash: r.serverSeedHash,
+        clientSeed: r.clientSeed,
+        nonce: r.nonce,
+        startedAt: Date.now(),
+        endedAt: null,
+        cashedOut: false,
+        finalMultiplier: 0,
+        payoutCC: 0n,
+        revealedServerSeed: null,
+        rngRaw: null,
       });
-      const net = args.payoutCC - args.betCC;
-      const label = args.kind === 'top-out' ? 'Tepedesin' : 'Çekildin';
-      if (net > 0n) {
-        toast.success(`${label} · ${args.multiplier.toFixed(2)}×`, {
-          description: `+${formatCC(net)} CC kazandın`,
+      setServerSeedHash(r.serverSeedHash);
+      setNonce(r.nonce);
+      setPhase('running');
+      playSound('round-start');
+    } catch (err) {
+      if (mode === 'cc' && betCC > 0n) credit(betCC);
+      setPhase('idle');
+      console.warn('[tower] start failed', err);
+    }
+  }, [identity, phase, mode, betInput, balance, debit, credit, difficulty, selectedSkinIds, selectedSkinValueCC, inventory, setInventory]);
+
+  // ---- Actions: reveal ----------------------------------------------------
+  const handleReveal = useCallback(
+    async (rowIndex: number, colIndex: number) => {
+      if (identity === null || round === null) return;
+      if (phase !== 'running') return;
+      if (rowIndex !== round.picks.length) return; // must be the active row
+
+      playSound('step');
+
+      try {
+        const res = await fetch('/api/games/tower/round/reveal', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            roundId: round.roundId,
+            pickIndex: colIndex,
+            clientPlayerId: identity.playerId,
+          }),
         });
-      } else {
-        toast(`${label} · ${args.multiplier.toFixed(2)}×`, {
-          description: `${formatCC(net)} CC`,
+        if (!res.ok) {
+          const json = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(json.error ?? 'Reveal başarısız');
+        }
+        const json = (await res.json()) as {
+          reveal: {
+            rowIndex: number;
+            pickIndex: number;
+            isTrap: boolean;
+            busted: boolean;
+            picks: number[];
+            safeRows: number;
+            currentMultiplier: number;
+            nextMultiplier: number | null;
+            maxMultiplier: number;
+            potentialPayoutCC: string;
+            rowTrap: number;
+            traps: number[] | null;
+            serverSeed: string | null;
+            clientSeed: string | null;
+            rngRaw: string | null;
+            nonce: number | null;
+          };
+        };
+        const r = json.reveal;
+
+        setRound((prev) => {
+          if (prev === null) return prev;
+          const nextKnownTraps = [...prev.knownRowTraps];
+          nextKnownTraps[r.rowIndex] = r.rowTrap;
+          return {
+            ...prev,
+            picks: r.picks,
+            knownRowTraps: nextKnownTraps,
+            currentMultiplier: r.currentMultiplier,
+            nextMultiplier: r.nextMultiplier,
+            maxMultiplier: r.maxMultiplier,
+            busted: r.busted,
+            traps: r.traps,
+            endedAt: r.busted ? Date.now() : prev.endedAt,
+            revealedServerSeed: r.serverSeed ?? prev.revealedServerSeed,
+            rngRaw: r.rngRaw ?? prev.rngRaw,
+          };
         });
+
+        if (r.busted) {
+          playSound('trap');
+          fxRef.current?.flashCrash();
+          fxRef.current?.shakeScreen('hard');
+          setShake(true);
+          window.setTimeout(() => setShake(false), 600);
+          setPhase('settled-bust');
+          recordStat({
+            roundId: round.roundId,
+            betCC: round.betCC.toString(),
+            payoutCC: '0',
+            multiplier: 0,
+            difficulty: round.difficulty,
+            safeRows: r.safeRows,
+            busted: true,
+            cashedOut: false,
+            endedAt: Date.now(),
+          });
+          void refreshRecent();
+          window.setTimeout(() => {
+            setPhase((p) => (p === 'settled-bust' ? 'idle' : p));
+            setRound((r) => (r !== null && r.busted ? null : r));
+          }, 2_500);
+        } else {
+          playSound('safe', { safeRows: r.safeRows });
+          const board = boardRef.current;
+          if (board) {
+            const rect = board.getBoundingClientRect();
+            fxRef.current?.floatDelta({
+              text: `${r.currentMultiplier.toFixed(2)}×`,
+              x: rect.left + rect.width / 2,
+              y: rect.top + rect.height / 2 - 20,
+              color: r.currentMultiplier >= 2 ? '#fbbf24' : '#fde68a',
+            });
+          }
+          // Auto-cashout if the tower is fully climbed.
+          if (r.safeRows >= TOWER_HEIGHT) {
+            window.setTimeout(() => {
+              void handleCashout();
+            }, 250);
+          }
+        }
+      } catch (err) {
+        console.warn('[tower] reveal failed', err);
       }
     },
-    [recordTowerStat, recordWalletHistory],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [identity, round, phase, recordStat, refreshRecent],
   );
 
-  // ─── Render ──────────────────────────────────────────────────────────────
+  // ---- Actions: cashout ---------------------------------------------------
+  const handleCashout = useCallback(async () => {
+    if (identity === null || round === null) return;
+    if (phase !== 'running') return;
+    if (round.picks.length === 0) return;
+    setPhase('cashing-out');
 
-  const overlayLabel =
-    phase === 'busted'
-      ? 'PATLADI'
-      : phase === 'cashed'
-        ? round?.toppedOut
-          ? 'TEPE · TAMAMLANDI'
-          : `ÇEKILDIN · ${round?.currentMultiplier.toFixed(2)}×`
-        : phase === 'running'
-          ? round !== null && round.level === 0
-            ? `BIR KARE SEÇ · ${round.difficulty.toUpperCase()}`
-            : `LEVEL ${round?.level ?? 0}`
-          : `${difficulty.toUpperCase()} · ${idleCfg.cols}c · ${idleCfg.minesPerRow}m`;
-  const overlayColor =
-    phase === 'busted'
-      ? 'var(--color-system-red)'
-      : phase === 'cashed'
-        ? 'var(--color-system-green)'
-        : phase === 'running'
-          ? 'var(--color-accent)'
-          : 'var(--color-label-secondary)';
+    try {
+      const res = await fetch('/api/games/tower/round/cashout', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          roundId: round.roundId,
+          clientPlayerId: identity.playerId,
+        }),
+      });
+      if (!res.ok) {
+        const json = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(json.error ?? 'Cashout başarısız');
+      }
+      const json = (await res.json()) as {
+        cashout: {
+          payoutCC: string;
+          multiplier: number;
+          safeRows: number;
+          difficulty: TowerDifficulty;
+          traps: number[];
+          picks: number[];
+          wonSkin: {
+            id: string;
+            inventoryId: string;
+            name: string;
+            imageUrl: string;
+            rarity: string;
+            priceCC: string;
+          } | null;
+          serverSeed: string;
+          serverSeedHash: string;
+          clientSeed: string;
+          rngRaw: string;
+          nonce: number;
+          newServerSeedHash: string;
+          newClientSeed: string;
+          newNonce: number;
+        };
+      };
+      const c = json.cashout;
+      const payout = BigInt(c.payoutCC);
+      if (round.mode === 'cc') credit(payout);
+      if (round.mode === 'skin' && c.wonSkin !== null) {
+        addInventoryItem({
+          instanceId: c.wonSkin.inventoryId,
+          skin: {
+            id: c.wonSkin.id,
+            weapon: c.wonSkin.name.split(' | ')[0] ?? '',
+            name: c.wonSkin.name.split(' | ')[1]?.split(' (')[0] ?? c.wonSkin.name,
+            rarity: mapPoolRarity(c.wonSkin.rarity),
+            exterior: 'FT',
+            priceCC: BigInt(c.wonSkin.priceCC),
+            imageUrl: c.wonSkin.imageUrl,
+          },
+          acquiredAt: Date.now(),
+          source: 'trade',
+        });
+      }
+
+      setRound((prev) => {
+        if (prev === null) return prev;
+        return {
+          ...prev,
+          cashedOut: true,
+          finalMultiplier: c.multiplier,
+          payoutCC: payout,
+          traps: c.traps,
+          revealedServerSeed: c.serverSeed,
+          rngRaw: c.rngRaw,
+          endedAt: Date.now(),
+        };
+      });
+
+      playSound('cashout');
+      fxRef.current?.flashWin();
+      const board = boardRef.current;
+      if (board) {
+        const rect = board.getBoundingClientRect();
+        if (c.multiplier >= BIG_WIN_MULTIPLIER) {
+          playSound('big-win');
+          fxRef.current?.fireConfetti({
+            x: rect.left + rect.width / 2,
+            y: rect.top + rect.height / 3,
+            intensity: 1.4,
+          });
+        } else {
+          fxRef.current?.fireConfetti({
+            x: rect.left + rect.width / 2,
+            y: rect.top + rect.height / 3,
+            intensity: 0.6,
+          });
+        }
+      }
+
+      recordStat({
+        roundId: round.roundId,
+        betCC: round.betCC.toString(),
+        payoutCC: payout.toString(),
+        multiplier: c.multiplier,
+        difficulty: c.difficulty,
+        safeRows: c.safeRows,
+        busted: false,
+        cashedOut: true,
+        endedAt: Date.now(),
+      });
+
+      setServerSeedHash(c.newServerSeedHash);
+      setNonce(c.newNonce);
+      setPhase('settled-win');
+      void refreshRecent();
+      window.setTimeout(() => {
+        setPhase((p) => (p === 'settled-win' ? 'idle' : p));
+        setRound((r) => (r !== null && r.cashedOut ? null : r));
+      }, 2_500);
+    } catch (err) {
+      setPhase('running');
+      console.warn('[tower] cashout failed', err);
+    }
+  }, [identity, round, phase, credit, recordStat, refreshRecent, addInventoryItem]);
+
+  // ---- Render ------------------------------------------------------------
+  const activeWidth = round?.width ?? TOWER_DIFFICULTY_CONFIG[difficulty].width;
+
+  const effectiveRecent: TowerHistoryItem[] =
+    recent.length > 0
+      ? recent
+      : localStats.slice(0, 30).map((r) => ({
+          roundId: r.roundId,
+          multiplier: r.multiplier,
+          busted: r.busted,
+          difficulty: r.difficulty,
+        }));
 
   return (
-    <section className="space-y-4">
-      <style>{`
-        @keyframes tower-pop {
-          0%   { transform: scale(0.7); opacity: 0; }
-          70%  { transform: scale(1.06); opacity: 1; }
-          100% { transform: scale(1); opacity: 1; }
-        }
-        @keyframes tower-shake {
-          0%, 100% { transform: translate(0, 0); }
-          20% { transform: translate(-2px, 1px); }
-          40% { transform: translate(2px, -1px); }
-          60% { transform: translate(-1px, 2px); }
-          80% { transform: translate(1px, -2px); }
-        }
-        @keyframes tower-pulse-num {
-          0% { transform: scale(1); }
-          40% { transform: scale(1.08); }
-          100% { transform: scale(1); }
-        }
-        .tower-num {
-          animation: tower-pulse-num 240ms ease-out;
-        }
-      `}</style>
-
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <Link
-          href="/"
-          className="inline-flex items-center gap-1 text-sm text-[color:var(--color-label-secondary)] hover:text-[color:var(--color-label-primary)]"
-        >
-          <ChevronLeft className="h-4 w-4" aria-hidden />
-          Tüm oyunlar
-        </Link>
-        <div className="flex items-center gap-2">
-          <Badge size="sm" tone="accent">
-            Tower · Solo · Beta
-          </Badge>
-          {session !== null && (
-            <details className="rounded-[--radius-md] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-secondary)] px-3 py-1.5 text-xs">
-              <summary className="flex cursor-pointer items-center gap-1.5 text-[color:var(--color-label-secondary)]">
-                <ShieldCheck className="h-3.5 w-3.5 text-[color:var(--color-accent)]" aria-hidden />
-                Provably Fair
-              </summary>
-              <dl className="mt-2 space-y-1 font-mono text-[10px] text-[color:var(--color-label-secondary)]">
-                <div>
-                  <dt className="inline text-[color:var(--color-label-tertiary)]">Hash:</dt>{' '}
-                  <dd className="inline break-all">{session.serverSeedHash}</dd>
-                </div>
-                <div>
-                  <dt className="inline text-[color:var(--color-label-tertiary)]">Nonce:</dt>{' '}
-                  <dd className="inline tabular-nums">{session.nonce}</dd>
-                </div>
-              </dl>
-            </details>
-          )}
-        </div>
-      </div>
-
-      <Card variant="solid" padding="sm" radius="md">
-        <HistoryStrip
-          rounds={history.slice(0, 30)}
-          onSelect={(r) => {
-            setSelectedRound(r);
-            setModalOpen(true);
-          }}
+    <InventorySelectionProvider
+      value={{
+        selectedIds: selectedSkinIds,
+        onSelectionChange: (ids) => setSelectedSkinIds(ids.slice(0, 1)),
+        disabled: phase !== 'idle' || mode !== 'skin',
+      }}
+    >
+    <div className="tower-page">
+      <section className="tower-hero">
+        <Image
+          src="/scenes/tower-hero.jpg"
+          alt=""
+          aria-hidden
+          fill
+          priority
+          sizes="(max-width: 1280px) 100vw, 1180px"
+          className="tower-hero__bg"
         />
-      </Card>
+        <div className="tower-hero__veil" aria-hidden />
+        <div className="tower-hero__content">
+          <div className="tower-hero__badge">8 kat · 3 zorluk · 9.21× max</div>
+          <h1 className="tower-hero__title">Tower</h1>
+          <p className="tower-hero__sub">
+            Her katta güvenli taşı seç, tuzaktan kaç. Patlamadan önce çekil.
+          </p>
+        </div>
+      </section>
 
-      <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
-        <Card variant="glass" padding="none" radius="xl" className="flex flex-col overflow-hidden">
-          <div className="relative grid gap-4 p-4 sm:p-6 md:grid-cols-[1fr_220px] md:items-stretch">
-            <div className="mx-auto w-full max-w-[440px]">
-              <TowerGrid
-                difficulty={activeDifficulty}
-                revealed={round?.revealed ?? []}
-                knownLayout={round?.knownLayout ?? null}
-                showAllMines={phase === 'busted' || phase === 'cashed'}
-                busted={round?.busted ?? false}
-                cashed={round?.cashedOut ?? false}
-                interactive={phase === 'running' && !busy}
-                onTileClick={onTileClick}
-              />
+      <div className="tower-page__body">
+        <aside className="tower-page__sidebar">
+          <div className="tower-sidebar-stats">
+            <div>
+              <span className="tower-sidebar-stats__label">Kat</span>
+              <span className="tower-sidebar-stats__row">
+                <span className="tower-sidebar-stats__value">
+                  {(round ? currentMult : 1).toFixed(2)}×
+                </span>
+                <span className="tower-sidebar-stats__next">
+                  →{' '}
+                  {(round?.nextMultiplier ??
+                    floorMultiplier(towerMultiplier(safeRows + 1, round?.difficulty ?? difficulty))).toFixed(2)}
+                  ×
+                </span>
+              </span>
             </div>
-
-            <div className="flex flex-col items-center justify-center gap-2 text-center md:items-start md:text-left">
-              <div
-                className="text-[10px] font-semibold uppercase tracking-[0.3em]"
-                style={{ color: overlayColor }}
-              >
-                {overlayLabel}
-              </div>
-              <div
-                key={displayCurrent}
-                className="tower-num font-bold tabular-nums"
-                style={{
-                  fontSize: 'clamp(36px, 6vw, 56px)',
-                  lineHeight: 1,
-                  color: overlayColor,
-                  textShadow: `0 0 60px ${
-                    phase === 'cashed' || phase === 'busted'
-                      ? overlayColor
-                      : 'var(--color-accent)'
-                  }44`,
-                }}
-              >
-                {displayCurrent.toFixed(2)}×
-              </div>
-              {phase === 'running' && round !== null && (
-                <div className="rounded-[--radius-md] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-tertiary)] px-3 py-1.5 text-[12px]">
-                  <div>
-                    <span className="text-[color:var(--color-label-tertiary)]">Bahis</span>{' '}
-                    <span className="font-medium tabular-nums text-[color:var(--color-label-primary)]">
-                      {formatCC(round.betCC)} CC
-                    </span>
-                  </div>
-                  <div className="mt-0.5">
-                    <span className="text-[color:var(--color-label-tertiary)]">Potansiyel</span>{' '}
-                    <span className="font-semibold tabular-nums text-[color:var(--color-system-green)]">
-                      {formatCC(potentialPayoutCC)} CC
-                    </span>
-                  </div>
-                  {displayNext !== null && (
-                    <div className="mt-0.5">
-                      <span className="text-[color:var(--color-label-tertiary)]">Sonraki</span>{' '}
-                      <span className="font-semibold tabular-nums text-[color:var(--color-accent)]">
-                        {displayNext.toFixed(2)}×
-                      </span>
-                    </div>
-                  )}
-                </div>
-              )}
-              {phase === 'idle' && (
-                <div className="rounded-[--radius-md] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-tertiary)] px-3 py-1.5 text-[12px]">
-                  <div>
-                    <span className="text-[color:var(--color-label-tertiary)]">Maks</span>{' '}
-                    <span className="font-semibold tabular-nums text-[color:var(--color-label-primary)]">
-                      {displayMax.toFixed(2)}×
-                    </span>
-                  </div>
-                  <div className="mt-0.5">
-                    <span className="text-[color:var(--color-label-tertiary)]">İlk satır</span>{' '}
-                    <span className="font-semibold tabular-nums text-[color:var(--color-accent)]">
-                      {idleNext.toFixed(2)}×
-                    </span>
-                  </div>
-                  <div className="mt-0.5">
-                    <span className="text-[color:var(--color-label-tertiary)]">Yapı</span>{' '}
-                    <span className="font-medium tabular-nums text-[color:var(--color-label-primary)]">
-                      {idleCfg.rows} satır · {idleCfg.cols} sütun · {idleCfg.minesPerRow} mayın
-                    </span>
-                  </div>
-                </div>
-              )}
-              {phase === 'busted' && (
-                <div className="inline-flex items-center gap-1.5 text-[12px] text-[color:var(--color-system-red)]">
-                  <Flame className="h-3.5 w-3.5" aria-hidden /> Mayına bastın
-                </div>
-              )}
-              {phase === 'cashed' && (
-                <div className="inline-flex items-center gap-1.5 text-[12px] text-[color:var(--color-system-green)]">
-                  <Sparkles className="h-3.5 w-3.5" aria-hidden />{' '}
-                  {round?.toppedOut ? 'Tepeye ulaştın' : 'Tebrikler'}
-                </div>
-              )}
+            <div>
+              <span className="tower-sidebar-stats__label">Kazanç</span>
+              <span className="tower-sidebar-stats__value tower-sidebar-stats__value--accent">
+                {formatUsd(potential)}
+              </span>
             </div>
           </div>
-
-          <BetPanel
-            phase={phase}
+          <TowerBetPanel
+            mode={mode}
+            onChangeMode={setMode}
             betInput={betInput}
+            onChangeBetInput={setBetInput}
+            balanceCC={balance}
             difficulty={difficulty}
-            onBetChange={setBetInput}
-            onDifficultyChange={setDifficulty}
-            onStart={start}
-            onCashout={cashout}
-            onReset={reset}
-            balance={balance}
-            potentialPayoutCC={potentialPayoutCC}
-            currentMultiplier={displayCurrent}
-            canCashout={canCashout && !busy}
-            sessionReady={session !== null}
+            onChangeDifficulty={setDifficulty}
+            phase={phase}
+            safeRows={safeRows}
+            currentMultiplier={currentMult}
+            potentialPayoutCC={potential}
+            onStart={handleStart}
+            onCashout={handleCashout}
+            selectedSkinCount={selectedSkinIds.length}
+            selectedSkinValueCC={selectedSkinValueCC}
+            onClearSkins={onClearSkins}
           />
+        </aside>
 
-          {error !== null && (
-            <div className="border-t border-[color:var(--color-system-red)]/40 bg-[color:var(--color-system-red)]/10 px-4 py-2 text-center text-sm text-[color:var(--color-system-red)]">
-              {error}
+        <section className="tower-page__board" ref={boardRef}>
+          <div className="tower-board-shell">
+            <TowerBoard
+              height={TOWER_HEIGHT}
+              width={activeWidth}
+              visuals={visuals}
+              rowMultipliers={rowMultipliers}
+              activeRow={activeRow}
+              onTileClick={handleReveal}
+              onTileHover={() => playSound('hover')}
+              shake={shake}
+            />
+
+            <CrashFX containerRef={boardRef} handleRef={fxRef} />
+          </div>
+
+          {effectiveRecent.length > 0 ? (
+            <div className="tower-recent">
+              <span className="tower-recent__label">Geçmiş</span>
+              <TowerHistoryStrip rounds={effectiveRecent} />
             </div>
-          )}
-        </Card>
-
-        <div className="space-y-4">
-          <BalanceCard balance={balance} />
-          <PersonalStats />
-        </div>
+          ) : null}
+        </section>
       </div>
-
-      <RoundDetailModal
-        open={modalOpen}
-        onOpenChange={setModalOpen}
-        round={selectedRound}
-      />
-    </section>
+    </div>
+    </InventorySelectionProvider>
   );
 }
 
-function BalanceCard({ balance }: { balance: bigint }) {
-  return (
-    <Card variant="solid" padding="md" radius="lg">
-      <Heading level="headline" as="h3" className="mb-2">
-        Bakiye
-      </Heading>
-      <div className="text-[24px] font-bold tabular-nums text-[color:var(--color-label-primary)]">
-        {formatCC(balance)}
-        <span className="ml-2 text-[12px] font-medium text-[color:var(--color-label-tertiary)]">CC</span>
-      </div>
-      <div className="mt-1 text-[11px] text-[color:var(--color-label-tertiary)]">
-        Free Play oturumu · bakiye lokal olarak saklanır
-      </div>
-    </Card>
-  );
-}
-
-function parsePositiveBigInt(s: string): bigint | null {
-  const t = s.trim();
-  if (!/^\d+$/.test(t)) return null;
+/** Kullanıcı USD inputu ("1.50") → cent bigint (150n). */
+function parseUsdInput(s: string): bigint | null {
+  const t = s.trim().replace(/,/g, '').replace(/^\$/, '');
+  if (t === '') return null;
+  if (!/^\d+(?:\.\d{0,2})?$/.test(t)) return null;
+  const [whole, frac = ''] = t.split('.');
+  const fracPadded = (frac + '00').slice(0, 2);
   try {
-    return BigInt(t);
+    const v = BigInt(whole ?? '0') * 100n + BigInt(fracPadded);
+    return v >= 0n ? v : null;
   } catch {
     return null;
   }

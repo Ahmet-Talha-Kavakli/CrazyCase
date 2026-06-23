@@ -11,6 +11,9 @@
     "lint": "eslint .",
     "clean": "rm -rf .turbo dist *.tsbuildinfo"
   },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.47.10"
+  },
   "devDependencies": {
     "@crazycase/config": "workspace:*",
     "typescript": "^5.7.2"

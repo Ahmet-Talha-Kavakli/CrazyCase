@@ -5,7 +5,7 @@ import { ArrowRight, Package } from 'lucide-react';
 import { Card } from '@/components/ui/card';
 import { Heading, Text } from '@/components/ui/typography';
 import { Button } from '@/components/ui/button';
-import { ccToUsd, formatCC } from '@/lib/format';
+import { formatUsd } from '@/lib/format';
 
 interface Props {
   inventoryCount: number;
@@ -23,7 +23,7 @@ export function InventorySummary({ inventoryCount, inventoryValueCC }: Props) {
           Envanter
         </Heading>
         <Text variant="footnote" className="tabular-nums">
-          {inventoryCount} skin · {formatCC(inventoryValueCC)} CC ({ccToUsd(inventoryValueCC)})
+          {inventoryCount} skin · {formatUsd(inventoryValueCC)}
         </Text>
       </div>
       <Link href="/inventory">

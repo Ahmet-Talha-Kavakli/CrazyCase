@@ -7,7 +7,7 @@ import { Avatar } from '@/components/ui/avatar';
 import { Card } from '@/components/ui/card';
 import { Heading, Text } from '@/components/ui/typography';
 import { Skeleton } from '@/components/ui/skeleton';
-import { formatCC } from '@/lib/format';
+import { formatUsd } from '@/lib/format';
 
 interface LeaderboardEntry {
   playerId: string;
@@ -104,7 +104,7 @@ export function LeaderboardPreview() {
                   as="span"
                   className="font-semibold tabular-nums text-[color:var(--color-system-green)]"
                 >
-                  +{formatCC(BigInt(entry.totalNetCC))} CC
+                  +{formatUsd(BigInt(entry.totalNetCC))}
                 </Text>
               </li>
             ))}

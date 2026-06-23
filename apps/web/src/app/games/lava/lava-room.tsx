@@ -1,26 +1,35 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, Flame, ShieldCheck, Sparkles, Users } from 'lucide-react';
-import Link from 'next/link';
 import { toast } from 'sonner';
-import { potatoHeatAt } from '@crazycase/game-lava';
-import { Card } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
-import { Avatar } from '@/components/ui/avatar';
-import { useWallet } from '@/lib/store';
-import { useLavaStats } from '@/lib/lava-stats';
-import { formatCC } from '@/lib/format';
-import { getOrCreateLavaIdentity, type LavaIdentity } from '@/lib/lava-identity';
-import { LavaChart } from './lava-chart';
-import { HistoryStrip, type HistoryStripItem } from './history-strip';
-import { BetBar } from './bet-bar';
-import { LiveBettorsPanel, type LiveBettor } from './live-bettors';
-import { StatsStrip } from './stats-strip';
-import { PersonalStats } from './personal-stats';
-import { RoundDetailModal } from './round-detail-modal';
-import type { Phase } from '@/lib/lava-room';
 import { cn } from '@crazycase/ui/lib/cn';
+import { useWallet } from '@/lib/store';
+import { formatUsd } from '@/lib/format';
+import { getOrCreateLavaIdentity, type LavaIdentity } from '@/lib/lava-identity';
+import { useLavaStats } from '@/lib/lava-stats';
+import { LavaBoard, type CellOccupant } from './lava-board';
+import { LavaSidePanel } from './lava-side-panel';
+import { LavaTopBar } from './lava-top-bar';
+import { LavaBetBar, type BetMode } from './lava-bet-bar';
+import { LavaHistory } from './lava-history';
+import { LavaLiveBettors, type LiveBettor } from './lava-live-bettors';
+import { LavaBetHistory } from './lava-bet-history';
+import { ConfettiBurst } from './confetti-burst';
+import { playSound } from './lava-audio';
+import { InventorySelectionProvider } from '@/lib/inventory-selection-context';
+
+type Phase = 'betting' | 'reveal' | 'settled';
+
+interface LavaLayout {
+  lavaCells: number[];
+  lavaCount: number;
+}
+
+interface PlayerMetaWire {
+  playerId: string;
+  streak: number;
+  livesRemaining: number;
+}
 
 interface Snapshot {
   roundId: number;
@@ -29,36 +38,72 @@ interface Snapshot {
   serverSeedHash: string;
   nonce: number;
   bettors: LiveBettor[];
-  crashPoint: number | null;
+  currentLayout: LavaLayout | null;
+  lavaCountThisRound: number;
+  baseMultiplier: number;
+  revealOrder: number[];
+  history: { roundId: number; layout: LavaLayout }[];
   revealedServerSeed: string | null;
-  history: { roundId: number; crashPoint: number }[];
-  timings: { bettingMs: number; crashedMs: number };
+  timings: { bettingMs: number; revealMs: number; settledMs: number };
+  playerMeta: Record<string, PlayerMetaWire>;
 }
 
-const POLL_INTERVAL_MS = 600;
-const BIG_WIN_THRESHOLD_CC = 1000n;
+/**
+ * Map server pool rarity (which can include knife/glove) onto the local
+ * inventory rarity enum (covert is the closest fit for the gold-tier slots).
+ */
+function mapPoolRarity(r: string): 'milspec' | 'restricted' | 'classified' | 'covert' {
+  switch (r) {
+    case 'milspec': return 'milspec';
+    case 'restricted': return 'restricted';
+    case 'classified': return 'classified';
+    case 'covert':
+    case 'knife':
+    case 'glove':
+      return 'covert';
+    default: return 'restricted';
+  }
+}
+
+const POLL_INTERVAL_MS = 500;
+const BIG_WIN_THRESHOLD_CC = 500n;
 
 export function LavaRoom() {
   const balanceCC = useWallet((s) => s.balanceCC);
+  const inventory = useWallet((s) => s.inventory);
   const initialiseIfNeeded = useWallet((s) => s.initialiseIfNeeded);
   const debit = useWallet((s) => s.debit);
   const credit = useWallet((s) => s.credit);
-  const recordWalletHistory = useWallet((s) => s.recordHistory);
+  const setInventory = useWallet((s) => s.setInventory);
+  const addInventoryItem = useWallet((s) => s.addInventoryItem);
+  const resetWallet = useWallet((s) => s.reset);
   const recordLavaStat = useLavaStats((s) => s.recordRound);
+  const statRounds = useLavaStats((s) => s.rounds);
+  const lifetimeWageredCC = useLavaStats((s) => s.lifetimeWageredCC);
+  const lifetimePayoutCC = useLavaStats((s) => s.lifetimePayoutCC);
 
   const [identity, setIdentity] = useState<LavaIdentity | null>(null);
   const [snap, setSnap] = useState<Snapshot | null>(null);
-  const [betInput, setBetInput] = useState('100');
-  const [autoCashoutInput, setAutoCashoutInput] = useState('2.00');
-  const [error, setError] = useState<string | null>(null);
-  const [liveMultiplier, setLiveMultiplier] = useState(1.0);
-  const [elapsedSec, setElapsedSec] = useState(0);
-  const [selectedRound, setSelectedRound] = useState<HistoryStripItem | null>(null);
-  const [modalOpen, setModalOpen] = useState(false);
+  const [betCC, setBetCC] = useState<bigint>(100n);
+  const [selectedCell, setSelectedCell] = useState<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const [confettiKey, setConfettiKey] = useState(0);
+  const [betMode, setBetMode] = useState<BetMode>('cc');
+  // Skin mode is now single-source: only the first selected id is used as the
+  // wager (the server consumes one inventory row and credits one random skin).
+  // We keep selection as an array to stay compatible with the existing picker
+  // UI, but the chooser only sends the first id.
+  const [selectedSkinIds, setSelectedSkinIds] = useState<string[]>([]);
 
-  const rafRef = useRef<number | null>(null);
-  const lastSettledRoundId = useRef<number | null>(null);
-  const announcedCashouts = useRef<Set<string>>(new Set());
+  const toggleSkinSelection = useCallback((instanceId: string) => {
+    setSelectedSkinIds((prev) =>
+      prev.includes(instanceId) ? [] : [instanceId],
+    );
+  }, []);
+
+  const clearSkinSelection = useCallback(() => setSelectedSkinIds([]), []);
+
+  const settledRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     initialiseIfNeeded();
@@ -72,9 +117,9 @@ export function LavaRoom() {
     let cancelled = false;
     const fetchState = async () => {
       try {
-        const response = await fetch('/api/games/lava/state');
-        if (!response.ok) return;
-        const data = (await response.json()) as Snapshot;
+        const res = await fetch('/api/games/lava/state');
+        if (!res.ok) return;
+        const data = (await res.json()) as Snapshot;
         if (!cancelled) setSnap(data);
       } catch {
         // transient
@@ -89,507 +134,412 @@ export function LavaRoom() {
   }, []);
 
   useEffect(() => {
-    if (snap === null) return;
-    if (snap.phase !== 'running') {
-      setElapsedSec(0);
-      setLiveMultiplier(
-        snap.phase === 'crashed' && snap.crashPoint !== null ? snap.crashPoint : 1.0,
-      );
-      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
-      return;
-    }
-    const tick = () => {
-      const elapsed = (Date.now() - snap.phaseStartedAt) / 1000;
-      setElapsedSec(elapsed);
-      setLiveMultiplier(potatoHeatAt(elapsed));
-      rafRef.current = requestAnimationFrame(tick);
-    };
-    rafRef.current = requestAnimationFrame(tick);
-    return () => {
-      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
-    };
-  }, [snap]);
+    const id = setInterval(() => setNow(Date.now()), 100);
+    return () => clearInterval(id);
+  }, []);
 
-  // Settle local wallet + stats once per crashed round.
-  useEffect(() => {
-    if (snap === null || identity === null) return;
-    if (snap.phase !== 'crashed') return;
-    if (lastSettledRoundId.current === snap.roundId) return;
-    lastSettledRoundId.current = snap.roundId;
-    announcedCashouts.current = new Set();
-
-    const me = snap.bettors.find((b) => b.playerId === identity.playerId);
-    if (me) {
-      const payout = BigInt(me.payoutCC);
-      const bet = BigInt(me.betCC);
-      if (payout > 0n) credit(payout);
-      recordLavaStat({
-        roundId: snap.roundId,
-        betCC: me.betCC,
-        payoutCC: me.payoutCC,
-        multiplier: me.cashedOutAt ?? snap.crashPoint ?? 0,
-        busted: me.cashedOutAt === null,
-        endedAt: Date.now(),
-      });
-      recordWalletHistory({
-        roundId: `lava-${snap.roundId}`,
-        gameType: 'lava',
-        caseName: 'Lava',
-        wonSkinName:
-          me.cashedOutAt !== null
-            ? `${me.cashedOutAt.toFixed(2)}× bırakıldı`
-            : `Patladı @ ${snap.crashPoint?.toFixed(2)}×`,
-        wonSkinRarity: me.cashedOutAt !== null ? 'covert' : 'classified',
-        wonSkinPriceCC: me.payoutCC,
-        costCC: me.betCC,
-        serverSeedHash: snap.serverSeedHash,
-        clientSeed: `round-${snap.roundId}`,
-        nonce: snap.nonce,
-        rngRaw: '',
-        endedAt: Date.now(),
-      });
-      if (payout > bet) {
-        const net = payout - bet;
-        toast.success(`Bıraktın · ${me.cashedOutAt?.toFixed(2)}×`, {
-          description: `+${formatCC(net)} CC kazandın`,
-        });
-      } else if (me.cashedOutAt === null) {
-        toast.error(`Patates patladı · ${snap.crashPoint?.toFixed(2)}×`, {
-          description: `−${formatCC(bet)} CC`,
-        });
-      }
-    }
-  }, [snap, identity, credit, recordLavaStat, recordWalletHistory]);
-
-  // Live-win toasts for OTHER players releasing big.
-  useEffect(() => {
-    if (snap === null || identity === null) return;
-    if (snap.phase !== 'running') return;
-    for (const bettor of snap.bettors) {
-      if (bettor.playerId === identity.playerId) continue;
-      if (bettor.cashedOutAt === null) continue;
-      const key = `${snap.roundId}-${bettor.playerId}`;
-      if (announcedCashouts.current.has(key)) continue;
-      const net = BigInt(bettor.payoutCC) - BigInt(bettor.betCC);
-      if (net < BIG_WIN_THRESHOLD_CC) continue;
-      announcedCashouts.current.add(key);
-      toast(`${bettor.username} bıraktı @ ${bettor.cashedOutAt.toFixed(2)}×`, {
-        description: `+${formatCC(net)} CC`,
-      });
-    }
-  }, [snap, identity]);
-
-  const balance = BigInt(balanceCC);
-  const me = useMemo(() => {
-    if (snap === null || identity === null) return null;
+  const selfBettor = useMemo(() => {
+    if (!snap || !identity) return null;
     return snap.bettors.find((b) => b.playerId === identity.playerId) ?? null;
   }, [snap, identity]);
 
-  const myAlreadyBet = me !== null;
-  const myCashedOut = me?.cashedOutAt !== null && me !== null;
-  const myActiveBetCC = me !== null ? BigInt(me.betCC) : 0n;
-  const myAutoCashout = me?.autoCashout ?? null;
+  const selfMeta = useMemo(() => {
+    if (!snap || !identity) return null;
+    return snap.playerMeta[identity.playerId] ?? null;
+  }, [snap, identity]);
 
-  const countdownMs = useMemo(() => {
-    if (snap === null) return 0;
-    const bettingMs = snap.timings?.bettingMs ?? 7000;
-    const crashedMs = snap.timings?.crashedMs ?? 4000;
-    if (snap.phase === 'betting') return bettingMs - (Date.now() - snap.phaseStartedAt);
-    if (snap.phase === 'crashed') return crashedMs - (Date.now() - snap.phaseStartedAt);
-    return 0;
-  }, [snap, liveMultiplier]);
+  // Clear local selection at round boundary
+  const lastRoundId = useRef<number | null>(null);
+  useEffect(() => {
+    if (!snap) return;
+    if (lastRoundId.current !== snap.roundId) {
+      lastRoundId.current = snap.roundId;
+      setSelectedCell(null);
+    }
+  }, [snap]);
 
-  const placeBet = useCallback(async () => {
-    if (snap === null || identity === null) return;
+  // Phase transition sounds — fires once per phase change.
+  const lastPhaseRef = useRef<Phase | null>(null);
+  useEffect(() => {
+    if (!snap) return;
+    if (lastPhaseRef.current === snap.phase) return;
+    const prevPhase = lastPhaseRef.current;
+    lastPhaseRef.current = snap.phase;
+    if (prevPhase === 'betting' && snap.phase === 'reveal') {
+      playSound('reveal-start');
+    }
+    if (snap.phase === 'betting') {
+      playSound('round-start');
+    }
+  }, [snap]);
+
+  // Settlement effect — runs on every snapshot so we can pick up the skin
+  // payout that the server mints asynchronously after reveal. The
+  // `settledRef` set dedupes per round so we only credit the win once.
+  // In skin mode we wait for `wonSkin` to arrive before sealing the dedupe.
+  useEffect(() => {
+    if (!snap || !identity || !selfBettor) return;
+    if (snap.phase !== 'reveal' && snap.phase !== 'settled') return;
+    const key = `${snap.roundId}:${selfBettor.playerId}`;
+    if (settledRef.current.has(key)) return;
+
+    if (selfBettor.busted) {
+      settledRef.current.add(key);
+      playSound('bust');
+      recordLavaStat({
+        roundId: snap.roundId,
+        betCC: selfBettor.betCC,
+        payoutCC: '0',
+        multiplier: selfBettor.multiplier,
+        busted: true,
+        endedAt: Date.now(),
+        firstPickIndex: selfBettor.cellIndex,
+      });
+      return;
+    }
+
+    const payout = BigInt(selfBettor.payoutCC);
+    const net = payout - BigInt(selfBettor.betCC);
+    if (net <= 0n) return;
+
+    // In skin mode the prize skin lands a few hundred ms after settlement.
+    // Stall the dedupe until it arrives so the inventory mint is guaranteed.
+    if (selfBettor.mode === 'skin' && !selfBettor.wonSkin) return;
+
+    settledRef.current.add(key);
+    if (selfBettor.mode === 'skin' && selfBettor.wonSkin) {
+      const ws = selfBettor.wonSkin;
+      addInventoryItem({
+        instanceId: ws.inventoryId,
+        skin: {
+          id: ws.id,
+          weapon: ws.name.split(' | ')[0] ?? '',
+          name: ws.name.split(' | ')[1]?.split(' (')[0] ?? ws.name,
+          rarity: mapPoolRarity(ws.rarity),
+          exterior: 'FT',
+          priceCC: BigInt(ws.priceCC),
+          imageUrl: ws.imageUrl,
+        },
+        acquiredAt: Date.now(),
+        source: 'trade',
+      });
+    } else {
+      credit(payout);
+    }
+    playSound('win');
+    setConfettiKey((k) => k + 1);
+    recordLavaStat({
+      roundId: snap.roundId,
+      betCC: selfBettor.betCC,
+      payoutCC: selfBettor.payoutCC,
+      multiplier: selfBettor.multiplier,
+      busted: false,
+      endedAt: Date.now(),
+      firstPickIndex: selfBettor.cellIndex,
+    });
+    if (net >= BIG_WIN_THRESHOLD_CC) {
+      toast.success(
+        `+${formatUsd(net)} kazandın · ${selfBettor.multiplier.toFixed(2)}×`,
+      );
+    }
+  }, [snap, identity, selfBettor, credit, recordLavaStat, addInventoryItem]);
+
+  // ============= Actions =============
+
+  const handlePlaceBet = useCallback(async () => {
+    if (!identity || !snap || selectedCell === null) return;
     if (snap.phase !== 'betting') {
-      setError('Bahis dönemi kapalı.');
+      toast.error('Bahis fazı kapalı');
       return;
     }
-    if (myAlreadyBet) {
-      setError('Bu round için zaten patatesi kaptın.');
-      return;
+
+    // Skin mode is single-source: take the first picked inventory row.
+    const sourceInventoryId = betMode === 'skin' ? (selectedSkinIds[0] ?? null) : null;
+    const sourceItem = sourceInventoryId
+      ? inventory.find((i) => i.instanceId === sourceInventoryId) ?? null
+      : null;
+
+    let effectiveBetCC: bigint;
+    if (betMode === 'skin') {
+      if (!sourceItem) {
+        toast.error('Bir skin seç');
+        return;
+      }
+      effectiveBetCC = sourceItem.skin.priceCC;
+      if (effectiveBetCC < 10n) {
+        toast.error('Skin değeri çok düşük');
+        return;
+      }
+    } else {
+      const bal = BigInt(balanceCC);
+      if (betCC > bal) {
+        toast.error('Yetersiz bakiye');
+        return;
+      }
+      if (betCC < 10n) {
+        toast.error('En düşük $0.10');
+        return;
+      }
+      if (!debit(betCC)) {
+        toast.error('Bakiyeden düşülemedi');
+        return;
+      }
+      effectiveBetCC = betCC;
     }
-    const bet = parsePositiveBigInt(betInput);
-    const auto = parseMultiplier(autoCashoutInput);
-    if (bet === null) {
-      setError('Geçerli bir bahis miktarı gir.');
-      return;
-    }
-    if (bet < 10n) {
-      setError('En düşük bahis 10 CC.');
-      return;
-    }
-    if (bet > balance) {
-      setError('Yetersiz bakiye.');
-      return;
-    }
-    setError(null);
-    const ok = debit(bet);
-    if (!ok) {
-      setError('Bakiye çekilemedi.');
-      return;
-    }
+
+    playSound('chip-drop');
     try {
-      const response = await fetch('/api/games/lava/bet', {
+      const res = await fetch('/api/games/lava/bet', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          mode: betMode,
           playerId: identity.playerId,
           username: identity.username,
-          betCC: bet.toString(),
-          autoCashout: auto ?? undefined,
+          betCC: betMode === 'cc' ? effectiveBetCC.toString() : undefined,
+          sourceInventoryId: betMode === 'skin' ? sourceInventoryId : undefined,
+          cellIndex: selectedCell,
         }),
       });
-      if (!response.ok) {
-        const data = (await response.json().catch(() => ({}))) as { error?: string };
-        throw new Error(data.error ?? `Bahis reddedildi (${response.status})`);
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        // Rollback: CC mode credits back the stake. Skin mode hasn't touched
+        // local inventory yet (server is source of truth for skin consumption).
+        if (betMode === 'cc') credit(effectiveBetCC);
+        toast.error(data.error ?? 'Bahis başarısız');
+      } else if (betMode === 'skin' && sourceInventoryId !== null) {
+        // Server DELETEd the source row — drop it from local inventory and
+        // clear the picker so the UI updates immediately.
+        setInventory(inventory.filter((it) => it.instanceId !== sourceInventoryId));
+        clearSkinSelection();
       }
-    } catch (err) {
-      credit(bet);
-      setError(err instanceof Error ? err.message : 'Bahis yerleştirilemedi.');
+    } catch {
+      if (betMode === 'cc') credit(effectiveBetCC);
+      toast.error('Bahis başarısız');
     }
-  }, [snap, identity, betInput, autoCashoutInput, myAlreadyBet, balance, debit, credit]);
+  }, [
+    identity,
+    snap,
+    selectedCell,
+    betMode,
+    betCC,
+    balanceCC,
+    inventory,
+    selectedSkinIds,
+    debit,
+    credit,
+    setInventory,
+    clearSkinSelection,
+  ]);
 
-  const cashout = useCallback(async () => {
-    if (snap === null || identity === null) return;
-    if (snap.phase !== 'running') return;
-    if (!myAlreadyBet || myCashedOut) return;
-    setError(null);
-    try {
-      const response = await fetch('/api/games/lava/cashout', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ playerId: identity.playerId }),
-      });
-      const data = (await response.json()) as { error?: string };
-      if (!response.ok) {
-        setError(data.error ?? 'Bırakma reddedildi.');
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Bırakma başarısız.');
-    }
-  }, [snap, identity, myAlreadyBet, myCashedOut]);
+  const handlePickCell = useCallback((cellIndex: number) => {
+    setSelectedCell(cellIndex);
+    playSound('cell-select');
+  }, []);
 
-  const historyItems: HistoryStripItem[] = useMemo(() => {
-    if (snap === null) return [];
-    return snap.history.map((h) => ({
-      roundId: `r-${h.roundId}`,
-      roundNumber: h.roundId,
-      multiplier: h.crashPoint,
-      busted: true,
-    }));
-  }, [snap]);
-
-  const onHistorySelect = useCallback(
-    (item: HistoryStripItem) => {
-      const enriched: HistoryStripItem =
-        snap !== null && snap.crashPoint !== null && snap.roundId === item.roundNumber
-          ? {
-              ...item,
-              revealedServerSeed: snap.revealedServerSeed ?? undefined,
-              serverSeedHash: snap.serverSeedHash,
-              nonce: snap.nonce,
-            }
-          : item;
-      setSelectedRound(enriched);
-      setModalOpen(true);
-    },
-    [snap],
-  );
+  // ============= Derived state =============
 
   const phase: Phase = snap?.phase ?? 'betting';
-  const crashPoint = snap?.phase === 'crashed' ? snap.crashPoint : null;
-  const overlayMultiplier =
-    phase === 'crashed' && crashPoint !== null
-      ? crashPoint
-      : phase === 'betting'
-        ? 1.0
-        : liveMultiplier;
+  const lavaCells = snap?.currentLayout?.lavaCells ?? [];
+  const lavaCountThisRound = snap?.lavaCountThisRound ?? null;
+  const revealOrder = snap?.revealOrder ?? [0, 1, 2, 3, 4, 5, 6, 7];
 
-  const totalPotCC = useMemo(() => {
-    if (snap === null) return 0n;
-    return snap.bettors.reduce((sum, b) => sum + BigInt(b.betCC), 0n);
-  }, [snap]);
+  const phaseDurationMs =
+    snap?.timings[
+      phase === 'betting'
+        ? 'bettingMs'
+        : phase === 'reveal'
+          ? 'revealMs'
+          : 'settledMs'
+    ] ?? 0;
+  const msRemaining = snap ? Math.max(0, snap.phaseStartedAt + phaseDurationMs - now) : 0;
+  const secondsLeft = Math.max(0, Math.ceil(msRemaining / 1000));
 
-  const recentCrashes = useMemo(() => snap?.history.slice(0, 30) ?? [], [snap]);
-  const lastCrash = recentCrashes.length > 0 ? (recentCrashes[0]?.crashPoint ?? null) : null;
-  const highestRecent = recentCrashes.reduce((m, r) => Math.max(m, r.crashPoint), 0);
+  // Tick sound: exactly once per integer second during last 3s of betting.
+  // Uses a ref to dedupe across re-renders within the same second.
+  const lastTickedSecondRef = useRef<number>(-1);
+  useEffect(() => {
+    if (phase !== 'betting') {
+      lastTickedSecondRef.current = -1;
+      return;
+    }
+    if (
+      secondsLeft <= 3 &&
+      secondsLeft > 0 &&
+      secondsLeft !== lastTickedSecondRef.current
+    ) {
+      lastTickedSecondRef.current = secondsLeft;
+      playSound('tick');
+    }
+  }, [phase, secondsLeft]);
+
+  const occupants = useMemo<Record<number, CellOccupant[]>>(() => {
+    if (!snap) return {};
+    const map: Record<number, CellOccupant[]> = {};
+    for (const b of snap.bettors) {
+      const arr = map[b.cellIndex] ?? (map[b.cellIndex] = []);
+      arr.push({
+        playerId: b.playerId,
+        username: b.username,
+        avatarColor: b.avatarColor,
+        isBot: b.isBot,
+        isSelf: b.playerId === identity?.playerId,
+      });
+    }
+    return map;
+  }, [snap, identity]);
+
+  const streak = selfMeta?.streak ?? 0;
+  const livesRemaining = selfMeta?.livesRemaining ?? 5;
+
+  // Server announces baseMultiplier at betting open so the player knows the
+  // oran before placing a bet.
+  const projectedBase = snap?.baseMultiplier ?? 0;
+  const projectedFinal = projectedBase > 0 ? projectedBase * (1 + streak * 0.05) : 0;
+
+  // Cell-picking enabled only during betting and before player has bet.
+  const canPick = !!snap && phase === 'betting' && !selfBettor;
+  const selectedSkinValueCC = useMemo(
+    () =>
+      inventory
+        .filter((i) => selectedSkinIds.includes(i.instanceId))
+        .reduce((sum, i) => sum + i.skin.priceCC, 0n),
+    [inventory, selectedSkinIds],
+  );
+  const effectiveBetCC = betMode === 'skin' ? selectedSkinValueCC : betCC;
+  const canPlaceBet =
+    canPick &&
+    selectedCell !== null &&
+    effectiveBetCC >= 10n &&
+    (betMode === 'skin' || BigInt(balanceCC) >= betCC);
+
+  // Reveal-time shake when player's cell burns
+  const [shake, setShake] = useState(false);
+  useEffect(() => {
+    if (phase === 'reveal' && selfBettor?.busted) {
+      setShake(true);
+      const t = setTimeout(() => setShake(false), 600);
+      return () => clearTimeout(t);
+    }
+  }, [phase, selfBettor?.busted]);
 
   return (
-    <section className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <Link
-          href="/"
-          className="inline-flex items-center gap-1 text-sm text-[color:var(--color-label-secondary)] hover:text-[color:var(--color-label-primary)]"
+    <InventorySelectionProvider
+      value={{
+        selectedIds: selectedSkinIds,
+        onSelectionChange: (ids) => setSelectedSkinIds(ids.slice(0, 1)),
+        disabled: phase !== 'betting' || betMode !== 'skin',
+      }}
+    >
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-3 px-4 pb-4 pt-2">
+      <header className="flex items-center justify-between">
+        <h1
+          style={{
+            fontFamily: 'var(--font-display), system-ui, sans-serif',
+            fontSize: 38,
+            fontWeight: 700,
+            letterSpacing: '0.01em',
+            lineHeight: 1,
+            color: '#fff',
+            textShadow: '0 2px 14px rgba(239, 68, 68, 0.28)',
+            margin: 0,
+          }}
         >
-          <ChevronLeft className="h-4 w-4" aria-hidden />
-          Tüm oyunlar
-        </Link>
-        <div className="flex items-center gap-2">
-          <Badge size="sm" tone="accent">
-            <Flame className="mr-1 h-3 w-3" aria-hidden />
-            Lava · Çılgın Patates · Beta
-          </Badge>
-          {snap !== null && (
-            <details className="rounded-[--radius-md] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-secondary)] px-3 py-1.5 text-xs">
-              <summary className="flex cursor-pointer items-center gap-1.5 text-[color:var(--color-label-secondary)]">
-                <ShieldCheck className="h-3.5 w-3.5 text-[color:var(--color-accent)]" aria-hidden />
-                Provably Fair
-              </summary>
-              <dl className="mt-2 space-y-1 font-mono text-[10px] text-[color:var(--color-label-secondary)]">
-                <div>
-                  <dt className="inline text-[color:var(--color-label-tertiary)]">Round:</dt>{' '}
-                  <dd className="inline tabular-nums">#{snap.roundId}</dd>
-                </div>
-                <div>
-                  <dt className="inline text-[color:var(--color-label-tertiary)]">Hash:</dt>{' '}
-                  <dd className="inline break-all">{snap.serverSeedHash}</dd>
-                </div>
-                {snap.revealedServerSeed !== null && (
-                  <div>
-                    <dt className="inline text-[color:var(--color-label-tertiary)]">Reveal:</dt>{' '}
-                    <dd className="inline break-all">{snap.revealedServerSeed}</dd>
-                  </div>
-                )}
-              </dl>
-            </details>
-          )}
-        </div>
-      </div>
+          LAVA
+        </h1>
+        <button
+          type="button"
+          onClick={() => {
+            if (window.confirm('Cüzdanını sıfırla? Bakiyen $100.00 + 15 skin olur.')) {
+              resetWallet();
+              window.location.reload();
+            }
+          }}
+          className="rounded-md border border-dashed border-[var(--color-border-default)] bg-[var(--color-surface-primary)] px-2.5 py-1 text-[10px] font-semibold text-[var(--color-label-tertiary)] transition-colors hover:text-[var(--color-label-primary)]"
+        >
+          🎁 Test: 15 skin sıfırla
+        </button>
+      </header>
 
-      <Card variant="solid" padding="sm" radius="md">
-        <HistoryStrip rounds={historyItems} onSelect={onHistorySelect} />
-      </Card>
+      {/* Top bar — only Can, centered */}
+      <LavaTopBar livesRemaining={livesRemaining} streakActive={streak > 0} />
 
-      <StatsStrip
-        roundId={snap?.roundId ?? 0}
-        activePlayers={snap?.bettors.length ?? 0}
-        totalPotCC={totalPotCC}
-        lastCrash={lastCrash}
-        highestRecent={highestRecent}
-      />
+      {/* History strip */}
+      <LavaHistory history={snap?.history ?? []} />
 
-      <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
-        <Card variant="glass" padding="none" radius="xl" className="flex flex-col overflow-hidden">
-          <div
-            className={cn(
-              'relative aspect-[16/9] w-full overflow-hidden bg-[color:var(--color-surface-tertiary)] transition-shadow',
-              phase === 'crashed' && 'animate-pulse',
-            )}
-            style={{
-              boxShadow:
-                phase === 'running'
-                  ? `inset 0 0 ${20 + Math.min(60, Math.log(Math.max(1, liveMultiplier)) * 30)}px rgba(255, 122, 24, ${Math.min(0.45, 0.08 + Math.log(Math.max(1, liveMultiplier)) * 0.12)})`
-                  : phase === 'crashed'
-                    ? 'inset 0 0 80px rgba(255, 59, 48, 0.45)'
-                    : undefined,
-            }}
-          >
-            <LavaChart
-              elapsedSec={phase === 'running' ? elapsedSec : 0}
-              multiplier={overlayMultiplier}
-              phase={phase === 'betting' ? 'idle' : phase}
-              crashPoint={crashPoint}
-              autoCashout={phase === 'running' ? myAutoCashout : null}
-            />
-            <ChartOverlay
+      {/* Main game card — board + side panel + bet bar in one elevated container */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_280px]">
+        <div className="rounded-3xl border border-[var(--color-border-subtle)] bg-[var(--color-surface-primary)] p-4 shadow-md sm:p-5">
+          <div className="grid grid-cols-1 items-stretch gap-3 sm:grid-cols-[120px_1fr] sm:gap-4">
+            {/* Left side panel */}
+            <LavaSidePanel
               phase={phase}
-              multiplier={overlayMultiplier}
-              myActiveBetCC={myActiveBetCC}
-              myCashedOut={myCashedOut}
-              me={me}
-              countdownMs={countdownMs}
-              bettorsCount={snap?.bettors.length ?? 0}
+              lavaCount={lavaCountThisRound}
+              multiplier={projectedFinal}
+              streak={streak}
+              secondsLeft={secondsLeft}
             />
+
+            {/* Board */}
+            <div className={cn('relative', shake && 'animate-lava-shake')}>
+              <LavaBoard
+                phase={phase}
+                selectedCell={selfBettor ? selfBettor.cellIndex : selectedCell}
+                lavaCells={lavaCells}
+                revealOrder={revealOrder}
+                canPick={canPick}
+                busted={!!selfBettor?.busted}
+                won={!!selfBettor && !selfBettor.busted && selfBettor.settled}
+                phaseStartedAt={snap?.phaseStartedAt ?? 0}
+                occupants={occupants}
+                onPickCell={handlePickCell}
+              />
+              <ConfettiBurst trigger={confettiKey} />
+            </div>
           </div>
 
-          <BetBar
-            phase={phase}
-            countdownMs={countdownMs}
-            betInput={betInput}
-            autoCashoutInput={autoCashoutInput}
-            onBetChange={setBetInput}
-            onAutoCashoutChange={setAutoCashoutInput}
-            onBet={placeBet}
-            onCashout={cashout}
-            balance={balance}
-            myActiveBetCC={myActiveBetCC}
-            liveMultiplier={liveMultiplier}
-            myAlreadyBet={myAlreadyBet}
-            myCashedOut={myCashedOut}
-            sessionReady={snap !== null && identity !== null}
-          />
-
-          {error !== null && (
-            <div className="border-t border-[color:var(--color-system-red)]/40 bg-[color:var(--color-system-red)]/10 px-4 py-2 text-center text-sm text-[color:var(--color-system-red)]">
-              {error}
-            </div>
-          )}
-        </Card>
-
-        <LiveBettorsPanel
-          bettors={snap?.bettors ?? []}
-          myPlayerId={identity?.playerId ?? null}
-          className="max-h-[520px]"
-        />
-      </div>
-
-      <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
-        <PersonalStats />
-        <YouCard identity={identity} balance={balance} />
-      </div>
-
-      <RoundDetailModal
-        open={modalOpen}
-        onOpenChange={setModalOpen}
-        round={
-          selectedRound === null
-            ? null
-            : {
-                roundId: selectedRound.roundNumber,
-                crashPoint: selectedRound.multiplier,
-                revealedServerSeed: selectedRound.revealedServerSeed,
-                serverSeedHash: selectedRound.serverSeedHash,
-                nonce: selectedRound.nonce,
+          {/* Bet bar */}
+          <div className="mt-4">
+            <LavaBetBar
+              mode={betMode}
+              setMode={setBetMode}
+              betCC={betCC}
+              setBetCC={setBetCC}
+              balanceCC={BigInt(balanceCC)}
+              inventory={inventory}
+              selectedSkinIds={selectedSkinIds}
+              toggleSkinSelection={toggleSkinSelection}
+              clearSkinSelection={clearSkinSelection}
+              canBet={canPlaceBet}
+              hasBetThisRound={!!selfBettor}
+              isWaiting={phase !== 'betting'}
+              busted={!!selfBettor?.busted}
+              wonPayoutCC={
+                selfBettor && !selfBettor.busted && selfBettor.settled
+                  ? BigInt(selfBettor.payoutCC)
+                  : 0n
               }
-        }
-      />
-    </section>
-  );
-}
-
-function YouCard({ identity, balance }: { identity: LavaIdentity | null; balance: bigint }) {
-  if (identity === null) return null;
-  return (
-    <Card variant="solid" padding="md" radius="lg" className="flex items-center gap-3">
-      <Avatar seed={identity.playerId} name={identity.username} size={48} ring="accent" />
-      <div className="min-w-0 flex-1">
-        <div className="text-[15px] font-semibold text-[color:var(--color-label-primary)]">
-          {identity.username}
+              isAutoBet={!!selfBettor?.isAutoBet}
+              selectedCell={selfBettor ? selfBettor.cellIndex : selectedCell}
+              onPlaceBet={handlePlaceBet}
+            />
+          </div>
         </div>
-        <div className="text-[12px] text-[color:var(--color-label-secondary)]">
-          <Sparkles className="mr-1 inline h-3 w-3 text-[color:var(--color-accent)]" aria-hidden />
-          Free Play oturumu
+
+        {/* Right side: live bettors + bet history */}
+        <div className="flex flex-col gap-3">
+          <LavaLiveBettors
+            bettors={snap?.bettors ?? []}
+            selfPlayerId={identity?.playerId ?? null}
+          />
+          <LavaBetHistory
+            rounds={statRounds}
+            lifetimeWageredCC={lifetimeWageredCC}
+            lifetimePayoutCC={lifetimePayoutCC}
+          />
         </div>
       </div>
-      <div className="text-right">
-        <div className="text-[10px] font-semibold uppercase tracking-wider text-[color:var(--color-label-tertiary)]">
-          Bakiye
-        </div>
-        <div className="text-[15px] font-semibold tabular-nums text-[color:var(--color-label-primary)]">
-          {formatCC(balance)} CC
-        </div>
-      </div>
-    </Card>
-  );
-}
-
-function ChartOverlay({
-  phase,
-  multiplier,
-  myActiveBetCC,
-  myCashedOut,
-  me,
-  countdownMs,
-  bettorsCount,
-}: {
-  phase: Phase;
-  multiplier: number;
-  myActiveBetCC: bigint;
-  myCashedOut: boolean;
-  me: LiveBettor | null;
-  countdownMs: number;
-  bettorsCount: number;
-}) {
-  const color =
-    phase === 'crashed'
-      ? 'var(--color-system-red)'
-      : phase === 'running'
-        ? myCashedOut
-          ? 'var(--color-system-green)'
-          : 'var(--color-label-primary)'
-        : 'var(--color-label-secondary)';
-
-  const label =
-    phase === 'crashed'
-      ? 'PATLADI'
-      : phase === 'running'
-        ? myCashedOut
-          ? `BIRAKTIN · ${me?.cashedOutAt?.toFixed(2)}×`
-          : 'ISINIYOR'
-        : 'BAHIS PENCERESI';
-
-  const win =
-    myActiveBetCC === 0n ? null : (myActiveBetCC * BigInt(Math.round(multiplier * 100))) / 100n;
-  const seconds = Math.max(0, Math.ceil(countdownMs / 1000));
-
-  return (
-    <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-6 text-center">
-      <div
-        className={cn(
-          'text-[11px] font-semibold uppercase tracking-[0.3em] transition-colors',
-          phase === 'crashed' && 'animate-pulse',
-        )}
-        style={{ color }}
-      >
-        {label}
-      </div>
-      <div
-        className="mt-1 font-bold tabular-nums"
-        style={{
-          fontSize: 'clamp(56px, 9vw, 120px)',
-          lineHeight: 1,
-          color,
-          textShadow: `0 0 80px ${color === 'var(--color-label-primary)' ? 'var(--color-system-orange)' : color}66`,
-        }}
-      >
-        {multiplier.toFixed(2)}×
-      </div>
-      {phase === 'betting' && (
-        <div className="mt-3 flex items-center gap-2 rounded-[--radius-md] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-elevated)] px-3 py-1.5 text-[12px] backdrop-blur">
-          <Users className="h-3.5 w-3.5 text-[color:var(--color-label-secondary)]" aria-hidden />
-          <span className="text-[color:var(--color-label-secondary)]">{bettorsCount} oyuncu</span>
-          <span className="text-[color:var(--color-label-tertiary)]">·</span>
-          <span className="font-semibold tabular-nums text-[color:var(--color-label-primary)]">
-            {seconds}s
-          </span>
-        </div>
-      )}
-      {phase === 'running' && myActiveBetCC > 0n && win !== null && !myCashedOut && (
-        <div className="mt-3 rounded-[--radius-md] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-elevated)] px-3 py-1.5 text-[12px] backdrop-blur">
-          <span className="text-[color:var(--color-label-tertiary)]">Bahis</span>{' '}
-          <span className="font-medium tabular-nums text-[color:var(--color-label-primary)]">
-            {formatCC(myActiveBetCC)} CC
-          </span>
-          <span className="mx-2 text-[color:var(--color-label-tertiary)]">·</span>
-          <span className="font-semibold tabular-nums text-[color:var(--color-system-green)]">
-            {formatCC(win)} CC
-          </span>
-        </div>
-      )}
-      {phase === 'crashed' && (
-        <div className="mt-3 text-[12px] font-medium text-[color:var(--color-label-secondary)]">
-          Sonraki round başlıyor…
-        </div>
-      )}
     </div>
+    </InventorySelectionProvider>
   );
-}
-
-function parsePositiveBigInt(s: string): bigint | null {
-  const t = s.trim();
-  if (!/^\d+$/.test(t)) return null;
-  try {
-    return BigInt(t);
-  } catch {
-    return null;
-  }
-}
-
-function parseMultiplier(s: string): number | null {
-  const t = s.trim();
-  if (t === '') return null;
-  const v = parseFloat(t);
-  if (!Number.isFinite(v) || v < 1.01) return null;
-  return Math.floor(v * 100) / 100;
 }

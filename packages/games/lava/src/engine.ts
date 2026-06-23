@@ -1,3 +1,11 @@
+/**
+ * Lava engine — single-turn validation + outcome computation.
+ *
+ * The room (server-side singleton) drives the ladder: it calls the engine once
+ * per turn with the player's pick and gets back the layout + survived flag.
+ * The engine itself is stateless; ladder state lives in the room.
+ */
+
 import {
   computeHMAC,
   type CC,
@@ -7,33 +15,26 @@ import {
   type RoundContext,
   type ValidationResult,
 } from './deps';
-import { lavaCrashPoint } from './mapper';
-import type { LavaInput, LavaResult } from './types';
+import { lavaLayoutFromHex } from './mapper';
+import { BOARD_SIZE, type LavaInput, type LavaTurnResult } from './types';
 
 export interface LavaEngineConfig {
-  /** Minimum bet in CC. Default 10 CC (= $0.10). */
   minBetCC?: CC;
-  /** Maximum bet in CC. Default 10,000,000 CC (= $100k). Single-player free-play. */
   maxBetCC?: CC;
-  /** Maximum auto-cashout target. Defends against silly inputs; default 1000×. */
-  maxAutoCashout?: number;
 }
 
 const DEFAULT_MIN_BET = 10n;
 const DEFAULT_MAX_BET = 10_000_000n;
-const DEFAULT_MAX_AUTO_CASHOUT = 1000;
 
-export class LavaEngine implements GameEngine<LavaInput, LavaResult> {
+export class LavaEngine implements GameEngine<LavaInput, LavaTurnResult> {
   readonly gameType = 'lava';
 
   private readonly minBetCC: CC;
   private readonly maxBetCC: CC;
-  private readonly maxAutoCashout: number;
 
   constructor(config: LavaEngineConfig = {}) {
     this.minBetCC = config.minBetCC ?? DEFAULT_MIN_BET;
     this.maxBetCC = config.maxBetCC ?? DEFAULT_MAX_BET;
-    this.maxAutoCashout = config.maxAutoCashout ?? DEFAULT_MAX_AUTO_CASHOUT;
   }
 
   validateBet(_player: Player, wager: CC, input: LavaInput): ValidationResult {
@@ -46,51 +47,30 @@ export class LavaEngine implements GameEngine<LavaInput, LavaResult> {
     if (wager > this.maxBetCC) {
       return { valid: false, reason: `Bet above maximum (${this.maxBetCC})` };
     }
-    if (input.autoCashout !== undefined) {
-      if (!Number.isFinite(input.autoCashout) || input.autoCashout < 1.01) {
-        return { valid: false, reason: 'Auto cashout must be >= 1.01' };
-      }
-      if (input.autoCashout > this.maxAutoCashout) {
-        return { valid: false, reason: `Auto cashout must be <= ${this.maxAutoCashout}` };
-      }
+    if (!Number.isInteger(input.cellIndex) || input.cellIndex < 0 || input.cellIndex >= BOARD_SIZE) {
+      return { valid: false, reason: `cellIndex must be integer in [0..${BOARD_SIZE - 1}]` };
     }
     return { valid: true };
   }
 
-  async computeOutcome(ctx: RoundContext<LavaInput>): Promise<Outcome<LavaResult>> {
+  async computeOutcome(ctx: RoundContext<LavaInput>): Promise<Outcome<LavaTurnResult>> {
     const rngRaw = await computeHMAC(ctx.seeds.serverSeed, ctx.seeds.clientSeed, ctx.seeds.nonce);
-    const crashPoint = lavaCrashPoint(rngRaw);
-
+    const layout = lavaLayoutFromHex(rngRaw);
     const players = Object.keys(ctx.bets);
     const playerId = players[0];
     if (playerId === undefined) {
       throw new Error('LavaEngine: no bettor in round context');
     }
+    const survived = !layout.lavaCells.includes(ctx.input.cellIndex);
     const bet = ctx.bets[playerId]!;
-    const { manualCashout, autoCashout } = ctx.input;
-
-    let intendedCashout: number | undefined = undefined;
-    if (manualCashout !== undefined && manualCashout >= 1.01) {
-      intendedCashout = manualCashout;
-    } else if (autoCashout !== undefined && autoCashout >= 1.01) {
-      intendedCashout = autoCashout;
-    }
-
-    let cashoutMultiplier: number | null = null;
-    let payoutCC: CC = 0n;
-    let busted = true;
-
-    if (intendedCashout !== undefined && intendedCashout <= crashPoint) {
-      cashoutMultiplier = Math.floor(intendedCashout * 100) / 100;
-      busted = false;
-      // payout = bet × multiplier, integer CC truncating fractional cents.
-      payoutCC = (bet * BigInt(Math.round(cashoutMultiplier * 100))) / 100n;
-    }
-
     return {
       roundId: ctx.roundId,
-      result: { crashPoint, cashoutMultiplier, busted, payoutCC },
-      payouts: { [playerId]: payoutCC },
+      result: {
+        layout,
+        survived,
+        multiplier: 1,
+      },
+      payouts: { [playerId]: survived ? bet : 0n },
       rngRaw,
       endedAt: Date.now(),
     };

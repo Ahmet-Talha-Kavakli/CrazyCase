@@ -43,20 +43,39 @@ export function crashMultiplier(rngHex: string): number {
  * everyone watches — pure function of elapsed seconds since round start. The
  * round ends when this value reaches the crash point.
  *
- * `multiplier(0) = 1.00`, doubling roughly every 11.5s of round time.
+ * Accelerating growth: `m(t) = exp(GR_BASE*t + GR_ACCEL*t²)`. The linear term
+ * dominates early so the multiplier crawls through 1.0×–2.0× (tension build),
+ * and the quadratic term takes over so high multipliers blow up dramatically.
+ *
+ *   t=10s → 1.30×
+ *   t=22s → 2.00×   (slow tension through 1×–2×)
+ *   t=35s → 4.06×
+ *   t=50s → 13.5×
+ *   t=65s → 64×
+ *
+ * Provably-fair: this curve is deterministic and public, so anyone can verify
+ * the visible animation matches the crash time.
  */
-const GROWTH_RATE = 0.06;
+const GR_BASE = 0.022;
+const GR_ACCEL = 0.0005;
+
 export function multiplierAt(elapsedSeconds: number): number {
   if (elapsedSeconds <= 0) return 1.0;
-  return Math.floor(Math.exp(elapsedSeconds * GROWTH_RATE) * 100) / 100;
+  const t = elapsedSeconds;
+  const exponent = GR_BASE * t + GR_ACCEL * t * t;
+  return Math.floor(Math.exp(exponent) * 100) / 100;
 }
 
 /**
- * Inverse of `multiplierAt` — how many seconds the visible multiplier needs to
- * reach a given value. Used by the engine to compute the wall-clock crash time
- * from a crash point.
+ * Inverse of `multiplierAt`. Solves `ln(m) = GR_BASE*t + GR_ACCEL*t²` for `t`
+ * using the quadratic formula. Used by the engine to compute the wall-clock
+ * crash time from a crash point.
  */
 export function elapsedAtMultiplier(multiplier: number): number {
   if (multiplier <= 1.0) return 0;
-  return Math.log(multiplier) / GROWTH_RATE;
+  const lnM = Math.log(multiplier);
+  // Solve GR_ACCEL*t² + GR_BASE*t - lnM = 0
+  const disc = GR_BASE * GR_BASE + 4 * GR_ACCEL * lnM;
+  const t = (-GR_BASE + Math.sqrt(disc)) / (2 * GR_ACCEL);
+  return t;
 }

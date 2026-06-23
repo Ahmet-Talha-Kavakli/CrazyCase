@@ -1,74 +1,57 @@
 /**
- * Canonical Mines multiplier formula — Stake / Roobet / CSGOEmpire compatible.
+ * Mines multiplier — generalized to arbitrary n×n grids.
  *
- *   multiplier(k, m) = HOUSE_EDGE × C(25, k) / C(25 - m, k)
+ *   multiplier(k, m, T) = HOUSE_EDGE × C(T, k) / C(T - m, k)
  *
  * Where:
+ *   T = tile count (gridSize × gridSize)
  *   k = number of safe tiles revealed
- *   m = number of mines hidden in the grid
- *   C(n, k) = n choose k
- *   HOUSE_EDGE = 0.99 (1% edge — industry standard)
+ *   m = number of mines hidden
  *
- * Iterative form (numerically safer for large k):
+ * Iterative form:
+ *   multiplier(k, m, T) = HOUSE_EDGE × Π_{i=0..k-1} ( (T - i) / (T - m - i) )
  *
- *   multiplier(k, m) = HOUSE_EDGE × Π_{i=0..k-1} ( (25 - i) / (25 - m - i) )
- *
- * Properties:
- *   - multiplier(0, m) = HOUSE_EDGE (we never display "<1×" — we floor to 1.00
- *     for k = 0 since "no safe reveal" means the round hasn't started yet)
- *   - multiplier(25 - m, m) is the maximum payout for the configuration
- *     (every non-mine tile cleared).
- *   - strictly increasing in k for fixed m ≥ 1.
- *   - strictly increasing in m for fixed k ∈ [1, 25 - m].
- *
- * Returns the *raw* multiplier (floating point). Callers should round / truncate
- * for display; engine payout math truncates to integer CC via bigint.
+ * Example (5×5, mineCount = 3):
+ *   k=0 → 1.00× ; k=1 → 0.99 × 25/22 ≈ 1.125× ; k=22 → max ≈ 2255×
  */
 
-const HOUSE_EDGE = 0.99;
-const GRID_SIZE = 25;
-const MIN_MINES = 1;
-const MAX_MINES = 24;
+import { MINES_HOUSE_EDGE, type MinesGridSize, maxMinesFor, tileCount } from './types';
 
-export function minesMultiplier(safeCount: number, mineCount: number): number {
+export function minesMultiplier(
+  safeCount: number,
+  mineCount: number,
+  gridSize: MinesGridSize,
+): number {
   if (!Number.isInteger(safeCount) || safeCount < 0) {
-    throw new Error(`minesMultiplier: safeCount must be a non-negative integer (got ${safeCount})`);
+    throw new Error('minesMultiplier: safeCount must be a non-negative integer');
   }
-  if (!Number.isInteger(mineCount) || mineCount < MIN_MINES || mineCount > MAX_MINES) {
-    throw new Error(`minesMultiplier: mineCount must be in [${MIN_MINES}, ${MAX_MINES}] (got ${mineCount})`);
+  const T = tileCount(gridSize);
+  const maxMines = maxMinesFor(gridSize);
+  if (!Number.isInteger(mineCount) || mineCount < 1 || mineCount > maxMines) {
+    throw new Error(`minesMultiplier: mineCount must be in [1, ${maxMines}] for ${gridSize}×${gridSize}`);
   }
-  if (safeCount > GRID_SIZE - mineCount) {
+  if (safeCount > T - mineCount) {
     throw new Error(
-      `minesMultiplier: safeCount (${safeCount}) cannot exceed safe tiles (${GRID_SIZE - mineCount})`,
+      `minesMultiplier: safeCount cannot exceed ${T - mineCount} with ${mineCount} mines on ${gridSize}×${gridSize}`,
     );
   }
-
   if (safeCount === 0) return 1.0;
 
-  let m = HOUSE_EDGE;
+  let m = MINES_HOUSE_EDGE;
   for (let i = 0; i < safeCount; i++) {
-    m *= (GRID_SIZE - i) / (GRID_SIZE - mineCount - i);
+    m *= (T - i) / (T - mineCount - i);
   }
-  // Display rounding (2dp) is the responsibility of the UI; we return full precision.
   return m;
 }
 
-/**
- * Round a multiplier to two decimals, floor — same convention as crash, ensures
- * the displayed value never overstates the payout.
- */
 export function floorMultiplier(m: number): number {
   return Math.floor(m * 100) / 100;
 }
 
-/**
- * Max safe reveals for a given mine count.
- */
-export function maxSafeReveals(mineCount: number): number {
-  return GRID_SIZE - mineCount;
+export function maxSafeReveals(mineCount: number, gridSize: MinesGridSize): number {
+  return tileCount(gridSize) - mineCount;
 }
 
-export const MINES_HOUSE_EDGE = HOUSE_EDGE;
-export const MINES_GRID_SIZE = GRID_SIZE;
-export const MINES_MIN_MINES = MIN_MINES;
-export const MINES_MAX_MINES = MAX_MINES;
+export function maxMultiplier(mineCount: number, gridSize: MinesGridSize): number {
+  return floorMultiplier(minesMultiplier(maxSafeReveals(mineCount, gridSize), mineCount, gridSize));
+}

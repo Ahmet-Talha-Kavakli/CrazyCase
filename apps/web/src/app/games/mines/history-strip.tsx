@@ -1,69 +1,63 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
-import { cn } from '@crazycase/ui/lib/cn';
-import type { MinesRoundStat } from '@/lib/mines-stats';
+import { Bomb } from 'lucide-react';
 
-interface Props {
-  rounds: MinesRoundStat[];
-  onSelect: (round: MinesRoundStat) => void;
+export interface MinesHistoryItem {
+  roundId: string;
+  multiplier: number;
+  busted: boolean;
+  mineCount: number;
 }
 
-export function HistoryStrip({ rounds, onSelect }: Props) {
-  const scrollRef = useRef<HTMLDivElement | null>(null);
+interface Props {
+  rounds: MinesHistoryItem[];
+  onSelect?: (item: MinesHistoryItem) => void;
+}
 
-  useEffect(() => {
-    if (scrollRef.current === null) return;
-    scrollRef.current.scrollTo({ left: 0, behavior: 'smooth' });
-  }, [rounds.length]);
+function bucket(m: number, busted: boolean): 'w' | 'm' | 'l' {
+  if (busted) return 'l';
+  if (m >= 5) return 'w';
+  if (m >= 2) return 'm';
+  return 'l';
+}
 
+const STYLES = {
+  w: { color: '#047857', bg: '#d1fae5', border: '#6ee7b7' },
+  m: { color: '#b45309', bg: '#fef3c7', border: '#fcd34d' },
+  l: { color: '#b91c1c', bg: '#fee2e2', border: '#fca5a5' },
+} as const;
+
+export function MinesHistoryStrip({ rounds, onSelect }: Props) {
   if (rounds.length === 0) {
     return (
-      <div className="flex h-10 items-center px-2 text-[11px] uppercase tracking-wider text-[color:var(--color-label-tertiary)]">
-        Henüz round yok
+      <div className="mines-history mines-history--empty">
+        Henüz round oynanmadı. İlk grid'ini aç.
       </div>
     );
   }
 
   return (
-    <div
-      ref={scrollRef}
-      className="flex h-10 items-center gap-1.5 overflow-x-auto"
-      style={{ scrollbarWidth: 'none' }}
-    >
-      {rounds.map((round) => (
-        <Pill key={round.roundId} round={round} onClick={() => onSelect(round)} />
-      ))}
+    <div className="mines-history">
+      {rounds.slice(0, 30).map((r) => {
+        const tier = bucket(r.multiplier, r.busted);
+        const s = STYLES[tier];
+        return (
+          <button
+            key={r.roundId}
+            type="button"
+            onClick={() => onSelect?.(r)}
+            className="mines-history__chip"
+            style={{
+              color: s.color,
+              background: s.bg,
+              borderColor: s.border,
+            }}
+            title={`${r.mineCount} mayın · ${r.busted ? 'Bust' : r.multiplier.toFixed(2) + '×'}`}
+          >
+            {r.busted ? <Bomb size={13} strokeWidth={2.4} /> : `${r.multiplier.toFixed(2)}×`}
+          </button>
+        );
+      })}
     </div>
   );
-}
-
-function Pill({ round, onClick }: { round: MinesRoundStat; onClick: () => void }) {
-  const color = round.busted ? 'var(--color-system-red)' : multiplierTier(round.multiplier);
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={cn(
-        'flex h-8 shrink-0 items-center rounded-[--radius-sm] px-2.5 text-[12px] font-semibold tabular-nums transition',
-        'cursor-pointer hover:scale-[1.05]',
-      )}
-      style={{
-        backgroundColor: `${color}1f`,
-        color,
-        boxShadow: `inset 0 0 0 1px ${color}33`,
-      }}
-      title="Round detayını aç"
-    >
-      {round.busted ? `Bust · ${round.mineCount}M` : `${round.multiplier.toFixed(2)}×`}
-    </button>
-  );
-}
-
-function multiplierTier(m: number): string {
-  if (m < 1.5) return 'var(--color-system-orange)';
-  if (m < 2) return 'var(--color-system-yellow)';
-  if (m < 5) return 'var(--color-system-green)';
-  if (m < 10) return 'var(--color-accent)';
-  return 'var(--color-accent)';
 }

@@ -1,269 +1,266 @@
 'use client';
 
-import { Coins, RotateCcw, Sparkles, Zap } from 'lucide-react';
-import {
-  PLINKO_RISK_VALUES,
-  PLINKO_ROWS_VALUES,
-  type PlinkoRisk,
-  type PlinkoRows,
-} from '@crazycase/game-plinko';
-import { Button } from '@/components/ui/button';
-import { cn } from '@crazycase/ui/lib/cn';
-
-export type PlinkoPhase = 'idle' | 'dropping' | 'landed';
+import { Volume2, VolumeX } from 'lucide-react';
+import { PLINKO_RISK_VALUES, PLINKO_ROWS_VALUES, type PlinkoRisk, type PlinkoRows } from '@crazycase/game-plinko';
+import { formatUsd, parseUsd } from '@/lib/format';
+import { sfxClick } from './plinko-audio';
+import { HistoryStrip, type HistoryItem } from './history-strip';
 
 interface Props {
-  phase: PlinkoPhase;
-  betInput: string;
-  rows: PlinkoRows;
-  risk: PlinkoRisk;
-  onBetChange: (v: string) => void;
-  onRowsChange: (r: PlinkoRows) => void;
-  onRiskChange: (r: PlinkoRisk) => void;
-  onDrop: () => void;
-  onReset: () => void;
   balance: bigint;
-  sessionReady: boolean;
+  betInput: string;
+  onBetInputChange: (v: string) => void;
+  rows: PlinkoRows;
+  onRowsChange: (r: PlinkoRows) => void;
+  risk: PlinkoRisk;
+  onRiskChange: (r: PlinkoRisk) => void;
+  dropCount: number;
+  onDropCountChange: (n: number) => void;
+  totalCost: bigint;
+  onDrop: () => void;
+  dropDisabled: boolean;
+  /** Top havadayken risk + sıra sayısı kilitlenir. */
+  configLocked: boolean;
+  history: HistoryItem[];
+  muted: boolean;
+  onMutedToggle: (v: boolean) => void;
 }
 
-const BET_PRESETS = ['/2', '×2', 'max'] as const;
+const DROP_COUNT_OPTIONS: readonly number[] = [1, 5, 10, 25];
+
 const RISK_LABEL: Record<PlinkoRisk, string> = {
-  low: 'Düşük',
-  medium: 'Orta',
-  high: 'Yüksek',
+  low: 'Düşük', medium: 'Orta', high: 'Yüksek',
 };
 
+const QUICK_OPS = [
+  { label: '½', op: (v: bigint) => v / 2n },
+  { label: '2×', op: (v: bigint) => v * 2n },
+];
+
+function parseBI(s: string): bigint | null {
+  return parseUsd(s);
+}
+
+function centsToInput(cents: bigint): string {
+  const dollars = cents / 100n;
+  const remainder = cents % 100n;
+  return `${dollars}.${remainder.toString().padStart(2, '0')}`;
+}
+
 export function BetPanel({
-  phase,
-  betInput,
-  rows,
-  risk,
-  onBetChange,
-  onRowsChange,
-  onRiskChange,
-  onDrop,
-  onReset,
-  balance,
-  sessionReady,
+  balance, betInput, onBetInputChange,
+  rows, onRowsChange,
+  risk, onRiskChange,
+  dropCount, onDropCountChange,
+  totalCost,
+  onDrop, dropDisabled,
+  configLocked,
+  history,
+  muted, onMutedToggle,
 }: Props) {
-  const disabled = phase === 'dropping';
-
-  const onBetPreset = (preset: (typeof BET_PRESETS)[number]) => {
-    const current = parsePositiveBigInt(betInput) ?? 0n;
-    if (preset === '/2') {
-      onBetChange((current === 0n ? 100n : current / 2n).toString());
-    } else if (preset === '×2') {
-      const candidate = current === 0n ? 100n : current * 2n;
-      onBetChange((candidate > balance ? balance : candidate).toString());
-    } else if (preset === 'max') {
-      onBetChange(balance.toString());
-    }
-  };
-
   return (
-    <div className="grid grid-cols-1 gap-4 border-t border-[color:var(--color-separator)] bg-[color:var(--color-surface-tertiary)] p-4 md:grid-cols-[1fr_1fr_1fr_auto]">
-      <BetField
-        label="Bahis"
-        icon={<Coins className="h-4 w-4" aria-hidden />}
-        value={betInput}
-        onChange={onBetChange}
-        suffix="CC"
-        disabled={disabled}
-        presets={[...BET_PRESETS]}
-        onPreset={onBetPreset as (p: string) => void}
-      />
-
-      <SegmentedField label="Sıra" disabled={disabled}>
-        {PLINKO_ROWS_VALUES.map((r) => (
-          <Segment
-            key={r}
-            active={rows === r}
-            onClick={() => onRowsChange(r)}
-            disabled={disabled}
-          >
-            {r}
-          </Segment>
-        ))}
-      </SegmentedField>
-
-      <SegmentedField label="Risk" disabled={disabled}>
-        {PLINKO_RISK_VALUES.map((r) => (
-          <Segment
-            key={r}
-            active={risk === r}
-            onClick={() => onRiskChange(r)}
-            disabled={disabled}
-            tone={r === 'low' ? 'safe' : r === 'medium' ? 'warn' : 'danger'}
-          >
-            {RISK_LABEL[r]}
-          </Segment>
-        ))}
-      </SegmentedField>
-
-      <div className="md:self-end">
-        {phase !== 'landed' && (
-          <Button
-            size="xl"
-            fullWidth
-            onClick={onDrop}
-            disabled={!sessionReady || phase === 'dropping'}
-            leftIcon={
-              phase === 'dropping' ? (
-                <Zap className="h-4 w-4 animate-pulse" aria-hidden />
-              ) : (
-                <Sparkles className="h-4 w-4" aria-hidden />
-              )
-            }
-          >
-            {!sessionReady ? 'Yükleniyor…' : phase === 'dropping' ? 'Düşüyor…' : 'Topu düşür'}
-          </Button>
-        )}
-        {phase === 'landed' && (
-          <Button
-            size="xl"
-            fullWidth
-            variant="primary"
-            onClick={onReset}
-            leftIcon={<RotateCcw className="h-4 w-4" aria-hidden />}
-          >
-            Tekrar oyna
-          </Button>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function BetField({
-  label,
-  icon,
-  value,
-  onChange,
-  suffix,
-  disabled,
-  presets,
-  onPreset,
-}: {
-  label: string;
-  icon: React.ReactNode;
-  value: string;
-  onChange: (v: string) => void;
-  suffix: string;
-  disabled: boolean;
-  presets: string[];
-  onPreset: (p: string) => void;
-}) {
-  return (
-    <div className="space-y-2">
-      <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[color:var(--color-label-tertiary)]">
-        <span className="text-[color:var(--color-label-secondary)]">{icon}</span>
-        {label}
-      </div>
-      <div className="flex items-center gap-2 rounded-[--radius-md] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-primary)] px-3 py-2.5">
-        <input
-          type="text"
-          inputMode="numeric"
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          disabled={disabled}
-          className="min-w-0 flex-1 bg-transparent text-[17px] font-semibold tabular-nums outline-none disabled:opacity-50"
-        />
-        <span className="text-[12px] text-[color:var(--color-label-tertiary)]">{suffix}</span>
-      </div>
-      <div className="flex gap-1">
-        {presets.map((p) => (
-          <button
-            key={p}
-            type="button"
-            onClick={() => onPreset(p)}
-            disabled={disabled}
-            className={cn(
-              'rounded-[--radius-sm] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-tertiary)] px-2.5 py-1 text-[11px] font-medium tabular-nums text-[color:var(--color-label-secondary)] transition',
-              'hover:border-[color:var(--color-accent)] hover:text-[color:var(--color-label-primary)] disabled:opacity-40 disabled:hover:border-[color:var(--color-separator)] disabled:hover:text-[color:var(--color-label-secondary)]',
-            )}
-          >
-            {p}
-          </button>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function SegmentedField({
-  label,
-  disabled,
-  children,
-}: {
-  label: string;
-  disabled: boolean;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="space-y-2">
-      <div className="text-[11px] font-semibold uppercase tracking-wider text-[color:var(--color-label-tertiary)]">
-        {label}
-      </div>
-      <div
-        className={cn(
-          'grid w-full grid-flow-col auto-cols-fr gap-1 rounded-[--radius-md] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-primary)] p-1',
-          disabled && 'opacity-60',
-        )}
-      >
-        {children}
-      </div>
-      <div className="h-[20px]" />
-    </div>
-  );
-}
-
-function Segment({
-  active,
-  onClick,
-  disabled,
-  tone = 'neutral',
-  children,
-}: {
-  active: boolean;
-  onClick: () => void;
-  disabled: boolean;
-  tone?: 'neutral' | 'safe' | 'warn' | 'danger';
-  children: React.ReactNode;
-}) {
-  const activeColor =
-    tone === 'safe'
-      ? 'var(--color-system-green)'
-      : tone === 'warn'
-        ? 'var(--color-system-yellow)'
-        : tone === 'danger'
-          ? 'var(--color-system-red)'
-          : 'var(--color-accent)';
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      className={cn(
-        'rounded-[--radius-sm] px-2 py-1.5 text-[13px] font-semibold tabular-nums transition',
-        'disabled:cursor-not-allowed',
-      )}
+    <div
+      className="relative flex flex-col gap-3 rounded-[14px] border p-4"
       style={{
-        backgroundColor: active ? `${activeColor}1f` : 'transparent',
-        color: active ? activeColor : 'var(--color-label-secondary)',
-        boxShadow: active ? `inset 0 0 0 1px ${activeColor}55` : 'none',
+        background: 'var(--color-surface-primary)',
+        borderColor: 'var(--color-border-default)',
       }}
     >
-      {children}
-    </button>
-  );
-}
+      <div
+        className="absolute left-4 right-4 top-0 h-[2px]"
+        style={{ background: 'var(--color-accent)' }}
+      />
 
-function parsePositiveBigInt(s: string): bigint | null {
-  const t = s.trim();
-  if (!/^\d+$/.test(t)) return null;
-  try {
-    return BigInt(t);
-  } catch {
-    return null;
-  }
+      {/* Mute */}
+      <div className="flex items-center justify-end">
+        <button
+          type="button"
+          onClick={() => onMutedToggle(!muted)}
+          className="grid size-[36px] place-items-center rounded-[10px] border transition-colors hover:!border-[color:var(--color-accent)]"
+          style={{
+            background: 'var(--color-surface-tertiary)',
+            borderColor: 'var(--color-border-subtle)',
+            color: muted ? 'var(--color-label-tertiary)' : 'var(--color-accent)',
+          }}
+          aria-label={muted ? 'Sesi aç' : 'Sesi kapat'}
+        >
+          {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+        </button>
+      </div>
+
+      {/* Stake input */}
+      <div className="flex flex-col gap-2">
+        <div
+          className="flex items-baseline justify-center gap-2 rounded-[10px] border px-4 py-3"
+          style={{ background: 'var(--color-surface-tertiary)', borderColor: 'var(--color-border-subtle)' }}
+        >
+          <span className="text-[12px] font-bold" style={{ color: 'var(--color-label-secondary)' }}>$</span>
+          <input
+            value={betInput}
+            onChange={(e) => onBetInputChange(e.target.value.replace(/[^\d.]/g, ''))}
+            inputMode="decimal"
+            className="bg-transparent text-center text-[24px] font-bold tracking-tight tabular-nums outline-none"
+            style={{ color: 'var(--color-label-primary)', width: `${Math.max(2, betInput.length)}ch` }}
+            placeholder="0"
+          />
+        </div>
+        <div className="grid grid-cols-5 gap-1">
+          {QUICK_OPS.map((q) => (
+            <button
+              key={q.label}
+              type="button"
+              onClick={() => {
+                sfxClick();
+                const v = parseBI(betInput) ?? 0n;
+                onBetInputChange(centsToInput(q.op(v)));
+              }}
+              className="rounded-[7px] border py-1.5 text-[11px] font-semibold transition-colors hover:!border-[color:var(--color-accent)]"
+              style={{ background: 'var(--color-surface-primary)', borderColor: 'var(--color-border-subtle)', color: 'var(--color-label-primary)' }}
+            >
+              {q.label}
+            </button>
+          ))}
+          {[100, 1000, 10000].map((n) => (
+            <button
+              key={n}
+              type="button"
+              onClick={() => {
+                sfxClick();
+                const v = parseBI(betInput) ?? 0n;
+                onBetInputChange(centsToInput(v + BigInt(n)));
+              }}
+              className="rounded-[7px] border py-1.5 text-[11px] font-semibold transition-colors hover:!border-[color:var(--color-accent)]"
+              style={{ background: 'var(--color-surface-primary)', borderColor: 'var(--color-border-subtle)', color: 'var(--color-label-primary)' }}
+            >
+              +${n / 100}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => {
+              sfxClick();
+              const MAX_BET_CENTS = 100_000n;
+              const cap = balance < MAX_BET_CENTS ? balance : MAX_BET_CENTS;
+              onBetInputChange(centsToInput(cap));
+            }}
+            className="rounded-[7px] border py-1.5 text-[11px] font-bold"
+            style={{ background: 'var(--color-surface-primary)', borderColor: 'var(--color-border-subtle)', color: 'var(--color-label-primary)' }}
+          >
+            MAX
+          </button>
+        </div>
+      </div>
+
+      {/* Risk */}
+      <div className="flex flex-col gap-1.5">
+        <span className="text-[10px] font-bold uppercase" style={{ letterSpacing: '0.10em', color: 'var(--color-label-tertiary)' }}>
+          Risk
+        </span>
+        <div
+          className="grid grid-cols-3 gap-[3px] rounded-[10px] border p-[3px]"
+          style={{ background: 'var(--color-surface-tertiary)', borderColor: 'var(--color-border-subtle)' }}
+        >
+          {PLINKO_RISK_VALUES.map((r) => (
+            <button
+              key={r}
+              type="button"
+              onClick={() => { sfxClick(); onRiskChange(r); }}
+              disabled={configLocked && risk !== r}
+              className="rounded-lg py-2 text-[12px] font-bold uppercase transition-colors disabled:cursor-not-allowed disabled:opacity-40"
+              style={{
+                letterSpacing: '0.06em',
+                background: risk === r ? 'var(--color-accent)' : 'transparent',
+                color: risk === r ? 'var(--color-label-inverted)' : 'var(--color-label-secondary)',
+              }}
+            >
+              {RISK_LABEL[r]}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Rows */}
+      <div className="flex flex-col gap-1.5">
+        <span className="text-[10px] font-bold uppercase" style={{ letterSpacing: '0.10em', color: 'var(--color-label-tertiary)' }}>
+          Sıra sayısı
+        </span>
+        <div
+          className="grid grid-cols-3 gap-[3px] rounded-[10px] border p-[3px]"
+          style={{ background: 'var(--color-surface-tertiary)', borderColor: 'var(--color-border-subtle)' }}
+        >
+          {PLINKO_ROWS_VALUES.map((r) => (
+            <button
+              key={r}
+              type="button"
+              onClick={() => { sfxClick(); onRowsChange(r); }}
+              disabled={configLocked && rows !== r}
+              className="rounded-lg py-2 text-[12px] font-bold uppercase transition-colors tabular-nums disabled:cursor-not-allowed disabled:opacity-40"
+              style={{
+                background: rows === r ? 'var(--color-accent)' : 'transparent',
+                color: rows === r ? 'var(--color-label-inverted)' : 'var(--color-label-secondary)',
+              }}
+            >
+              {r}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Drop count */}
+      <div className="flex flex-col gap-1.5">
+        <span className="text-[10px] font-bold uppercase" style={{ letterSpacing: '0.10em', color: 'var(--color-label-tertiary)' }}>
+          Top sayısı
+        </span>
+        <div
+          className="grid grid-cols-4 gap-[3px] rounded-[10px] border p-[3px]"
+          style={{ background: 'var(--color-surface-tertiary)', borderColor: 'var(--color-border-subtle)' }}
+        >
+          {DROP_COUNT_OPTIONS.map((n) => (
+            <button
+              key={n}
+              type="button"
+              onClick={() => { sfxClick(); onDropCountChange(n); }}
+              className="rounded-lg py-2 text-[12px] font-bold uppercase transition-colors tabular-nums"
+              style={{
+                background: dropCount === n ? 'var(--color-accent)' : 'transparent',
+                color: dropCount === n ? 'var(--color-label-inverted)' : 'var(--color-label-secondary)',
+              }}
+            >
+              {n}×
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Drop */}
+      <button
+        type="button"
+        onClick={() => { if (!dropDisabled) { sfxClick(); onDrop(); } }}
+        disabled={dropDisabled}
+        className="flex flex-col items-center justify-center gap-0.5 rounded-[14px] py-3 transition-transform active:translate-y-px disabled:cursor-not-allowed disabled:opacity-50"
+        style={{
+          background: 'linear-gradient(135deg, #22a06b 0%, #16a34a 50%, #15803d 100%)',
+          color: '#fff',
+          boxShadow: '0 6px 18px rgba(22,163,74,0.35), 0 0 0 1px rgba(22,163,74,0.40) inset',
+        }}
+      >
+        <span className="text-[15px] font-extrabold uppercase" style={{ letterSpacing: '0.10em' }}>
+          {dropCount > 1 ? `${dropCount} Top Bırak` : 'Topu Bırak'}
+        </span>
+        {dropCount > 1 && (
+          <span className="text-[10px] font-semibold tabular-nums" style={{ color: 'rgba(255,255,255,0.85)' }}>
+            Toplam: {formatUsd(totalCost)}
+          </span>
+        )}
+      </button>
+
+      {/* History */}
+      <div className="flex flex-col gap-1.5 pt-1">
+        <span className="text-[10px] font-bold uppercase" style={{ letterSpacing: '0.10em', color: 'var(--color-label-tertiary)' }}>
+          Son drop'lar
+        </span>
+        <HistoryStrip items={history} />
+      </div>
+    </div>
+  );
 }

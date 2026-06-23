@@ -3,7 +3,8 @@ import { TowerRoom } from './tower-room';
 
 export const metadata: Metadata = {
   title: 'Tower',
-  description: 'Dikey mayın · Her satırda bir kare seç · Tepeye tırman. Provably Fair.',
+  description:
+    'Climb the tower one row at a time. Pick the safe tile, dodge the trap, cash out before you fall.',
 };
 
 export default function TowerPage() {

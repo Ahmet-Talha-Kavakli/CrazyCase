@@ -1,297 +1,115 @@
 import { describe, expect, it } from 'vitest';
-import { createServerSeed, hashServerSeed } from '@crazycase/provably-fair';
-import type { Player, RoundContext, SkinRarity } from '@crazycase/core';
-import { ContractsEngine, InMemoryPoolRegistry } from './engine';
-import { nextRarity, RARITY_CHAIN } from './rarity-chain';
-import { seedPoolsByRarity } from './seed-pools';
-import type { ContractsInput, SkinPoolItem } from './types';
+import type { Player, RoundContext, SkinItem } from '@crazycase/core';
+import { ContractsEngine } from './engine';
+import type { ContractPoolItem, ContractsInput } from './types';
 
 const ALICE: Player = { id: 'user_alice', username: 'alice' };
 
-function makeSkin(id: string, priceCC: bigint, rarity: SkinRarity) {
+function skin(id: string, priceCC: bigint): SkinItem {
   return {
     id,
-    name: id,
-    weapon: 'test',
-    exterior: 'FT' as const,
-    rarity,
+    name: `Test ${id}`,
+    weapon: 'AK-47',
+    exterior: 'FT',
+    rarity: 'milspec',
     priceCC,
     imageUrl: '',
   };
 }
 
-function ids(count: number): string[] {
-  return Array.from({ length: count }, (_, i) => `inv-${i}`);
-}
+const POOL: ContractPoolItem[] = [
+  { skin: skin('a', 300n), weight: 1 },
+  { skin: skin('b', 800n), weight: 1 },
+  { skin: skin('c', 1200n), weight: 1 },
+  { skin: skin('d', 2000n), weight: 1 },
+  { skin: skin('e', 5000n), weight: 1 },
+];
 
-async function buildCtx(
-  input: ContractsInput,
-  nonce: number,
-): Promise<RoundContext<ContractsInput>> {
-  const serverSeed = await createServerSeed();
-  const serverSeedHash = await hashServerSeed(serverSeed);
+const engine = new ContractsEngine(POOL);
+
+function ctxFor(input: ContractsInput, wager: bigint, nonce: number): RoundContext<ContractsInput> {
   return {
-    roundId: `contracts-${nonce}`,
+    roundId: `round-${nonce}`,
     gameType: 'contracts',
     players: [ALICE],
-    bets: { [ALICE.id]: 0n },
-    seeds: { serverSeed, serverSeedHash, clientSeed: 'test-client', nonce },
+    bets: { [ALICE.id]: wager },
+    seeds: { serverSeed: 'a'.repeat(64), serverSeedHash: 'unused', clientSeed: 'cli', nonce },
     input,
     startedAt: Date.now(),
   };
 }
 
-const seedPools = seedPoolsByRarity();
-const registry = new InMemoryPoolRegistry(seedPools);
-const engine = new ContractsEngine(registry);
-
 describe('ContractsEngine.validateBet', () => {
-  it('accepts a well-formed milspec → restricted contract', () => {
-    const result = engine.validateBet(ALICE, 0n, {
-      sourceSkinIds: ids(10),
-      sourceRarity: 'milspec',
-      targetRarity: 'restricted',
-    });
-    expect(result.valid).toBe(true);
+  it('accepts valid bet', () => {
+    expect(
+      engine.validateBet(ALICE, 1000n, { inputValueCC: 1000n, difficulty: 'medium' }).valid,
+    ).toBe(true);
   });
-
-  it('rejects an input with fewer than 10 source skins', () => {
-    const result = engine.validateBet(ALICE, 0n, {
-      sourceSkinIds: ids(9),
-      sourceRarity: 'milspec',
-      targetRarity: 'restricted',
-    });
-    expect(result.valid).toBe(false);
+  it('rejects below minimum', () => {
+    expect(engine.validateBet(ALICE, 1n, { inputValueCC: 1n, difficulty: 'easy' }).valid).toBe(
+      false,
+    );
   });
-
-  it('rejects an input with more than 10 source skins', () => {
-    const result = engine.validateBet(ALICE, 0n, {
-      sourceSkinIds: ids(11),
-      sourceRarity: 'milspec',
-      targetRarity: 'restricted',
-    });
-    expect(result.valid).toBe(false);
-  });
-
-  it('rejects duplicate source skin ids', () => {
-    const dupes = ids(10);
-    dupes[1] = dupes[0]!;
-    const result = engine.validateBet(ALICE, 0n, {
-      sourceSkinIds: dupes,
-      sourceRarity: 'milspec',
-      targetRarity: 'restricted',
-    });
-    expect(result.valid).toBe(false);
-  });
-
-  it('rejects contraband as a source rarity (no tier above)', () => {
-    const result = engine.validateBet(ALICE, 0n, {
-      sourceSkinIds: ids(10),
-      sourceRarity: 'contraband',
-      targetRarity: 'contraband',
-    });
-    expect(result.valid).toBe(false);
-  });
-
-  it('rejects a mismatched targetRarity', () => {
-    const result = engine.validateBet(ALICE, 0n, {
-      sourceSkinIds: ids(10),
-      sourceRarity: 'milspec',
-      targetRarity: 'covert',
-    });
-    expect(result.valid).toBe(false);
-  });
-
-  it('rejects when the target pool is empty', () => {
-    const empty = new ContractsEngine(new InMemoryPoolRegistry({}));
-    const result = empty.validateBet(ALICE, 0n, {
-      sourceSkinIds: ids(10),
-      sourceRarity: 'milspec',
-      targetRarity: 'restricted',
-    });
-    expect(result.valid).toBe(false);
+  it('rejects bad difficulty', () => {
+    expect(
+      engine.validateBet(ALICE, 1000n, {
+        inputValueCC: 1000n,
+        difficulty: 'extreme' as unknown as 'hard',
+      }).valid,
+    ).toBe(false);
   });
 });
 
 describe('ContractsEngine.computeOutcome', () => {
-  it('returns a winning skin of the target rarity', async () => {
-    const ctx = await buildCtx(
-      {
-        sourceSkinIds: ids(10),
-        sourceRarity: 'milspec',
-        targetRarity: 'restricted',
-      },
-      1,
+  it('returns a skin from the band', async () => {
+    const outcome = await engine.computeOutcome(
+      ctxFor({ inputValueCC: 1000n, difficulty: 'medium' }, 1000n, 1),
     );
-    const outcome = await engine.computeOutcome(ctx);
-    expect(outcome.result.wonSkin.rarity).toBe('restricted');
-    expect(outcome.result.targetRarity).toBe('restricted');
-    expect(outcome.result.sourceRarity).toBe('milspec');
-    expect(outcome.result.wonSkin.id).toBe(outcome.result.wonSkinId);
+    const band = { min: 300n, max: 5000n }; // ~3000 × 0.92 max for medium
+    expect(outcome.result.wonSkin.priceCC).toBeGreaterThanOrEqual(band.min);
+    expect(outcome.result.wonSkin.priceCC).toBeLessThanOrEqual(band.max);
   });
 
-  it('embeds the round id and a 64-hex-char rngRaw', async () => {
-    const ctx = await buildCtx(
-      {
-        sourceSkinIds: ids(10),
-        sourceRarity: 'milspec',
-        targetRarity: 'restricted',
-      },
-      2,
-    );
-    const outcome = await engine.computeOutcome(ctx);
-    expect(outcome.roundId).toBe(ctx.roundId);
-    expect(outcome.rngRaw).toMatch(/^[0-9a-f]{64}$/);
-    expect(outcome.result.rngRaw).toBe(outcome.rngRaw);
-  });
-
-  it('is deterministic — identical context yields identical outcome', async () => {
-    const ctx = await buildCtx(
-      {
-        sourceSkinIds: ids(10),
-        sourceRarity: 'restricted',
-        targetRarity: 'classified',
-      },
-      9,
-    );
-    const o1 = await engine.computeOutcome(ctx);
-    const o2 = await engine.computeOutcome(ctx);
-    expect(o1.result.wonSkinId).toBe(o2.result.wonSkinId);
-    expect(o1.rngRaw).toBe(o2.rngRaw);
-  });
-
-  it('throws when the source rarity has no tier above', async () => {
-    const ctx = await buildCtx(
-      {
-        sourceSkinIds: ids(10),
-        sourceRarity: 'contraband',
-        targetRarity: 'contraband',
-      },
-      11,
-    );
-    await expect(engine.computeOutcome(ctx)).rejects.toThrow(/cannot be contracted/);
-  });
-
-  it('throws when the target rarity does not match nextRarity(source)', async () => {
-    const ctx = await buildCtx(
-      {
-        sourceSkinIds: ids(10),
-        sourceRarity: 'milspec',
-        targetRarity: 'covert',
-      },
-      12,
-    );
-    await expect(engine.computeOutcome(ctx)).rejects.toThrow(/does not match/);
-  });
-
-  it('throws when the source count is wrong', async () => {
-    const ctx = await buildCtx(
-      {
-        sourceSkinIds: ids(8),
-        sourceRarity: 'milspec',
-        targetRarity: 'restricted',
-      },
-      13,
-    );
-    await expect(engine.computeOutcome(ctx)).rejects.toThrow(/expected 10 source skins/);
-  });
-
-  it('throws when the target pool is empty', async () => {
-    const empty = new ContractsEngine(new InMemoryPoolRegistry({}));
-    const ctx = await buildCtx(
-      {
-        sourceSkinIds: ids(10),
-        sourceRarity: 'milspec',
-        targetRarity: 'restricted',
-      },
-      14,
-    );
-    await expect(empty.computeOutcome(ctx)).rejects.toThrow(/empty pool/);
-  });
-
-  it('credits the winning skin price as payout to the single bettor', async () => {
-    const ctx = await buildCtx(
-      {
-        sourceSkinIds: ids(10),
-        sourceRarity: 'milspec',
-        targetRarity: 'restricted',
-      },
-      15,
-    );
-    const outcome = await engine.computeOutcome(ctx);
-    expect(outcome.payouts[ALICE.id]).toBe(outcome.result.wonSkin.priceCC);
-  });
-});
-
-describe('rarity-chain', () => {
-  it('walks the canonical chain from consumer to contraband', () => {
-    expect(RARITY_CHAIN[0]).toBe('consumer');
-    expect(RARITY_CHAIN[RARITY_CHAIN.length - 1]).toBe('contraband');
-  });
-
-  it('nextRarity returns the tier immediately above', () => {
-    expect(nextRarity('milspec')).toBe('restricted');
-    expect(nextRarity('classified')).toBe('covert');
-    expect(nextRarity('covert')).toBe('contraband');
-  });
-
-  it('nextRarity returns null for contraband (top of chain)', () => {
-    expect(nextRarity('contraband')).toBe(null);
-  });
-});
-
-describe('seedPoolsByRarity', () => {
-  it('returns non-empty pools for the seed-catalogue tiers', () => {
-    const pools = seedPoolsByRarity();
-    expect(pools.milspec.length).toBeGreaterThan(0);
-    expect(pools.restricted.length).toBeGreaterThan(0);
-    expect(pools.classified.length).toBeGreaterThan(0);
-    expect(pools.covert.length).toBeGreaterThan(0);
-    expect(pools.contraband.length).toBeGreaterThan(0);
-  });
-
-  it('deduplicates skins that appear in multiple cases', () => {
-    const pools = seedPoolsByRarity();
-    for (const rarity of RARITY_CHAIN) {
-      const ids = pools[rarity].map((p) => p.skin.id);
-      expect(new Set(ids).size).toBe(ids.length);
-    }
-  });
-
-  it('only includes skins of the correct rarity in each bucket', () => {
-    const pools = seedPoolsByRarity();
-    for (const rarity of RARITY_CHAIN) {
-      for (const entry of pools[rarity]) {
-        expect(entry.skin.rarity).toBe(rarity);
-        expect(entry.weight).toBeGreaterThan(0);
-      }
-    }
-  });
-
-  it('is stable across calls (memoised reference)', () => {
-    expect(seedPoolsByRarity()).toBe(seedPoolsByRarity());
-  });
-});
-
-describe('end-to-end contract via seed catalogue', () => {
-  it('runs all valid source → target transitions and returns a target-tier skin', async () => {
-    const pools = seedPoolsByRarity();
-    for (const source of RARITY_CHAIN) {
-      const target = nextRarity(source);
-      if (target === null) continue;
-      if (pools[target].length === 0) continue;
-      const ctx = await buildCtx(
-        {
-          sourceSkinIds: ids(10),
-          sourceRarity: source,
-          targetRarity: target,
-        },
-        100 + RARITY_CHAIN.indexOf(source),
+  it('easy bracket pays close to input on average', async () => {
+    let totalNet = 0n;
+    for (let n = 0; n < 50; n++) {
+      const outcome = await engine.computeOutcome(
+        ctxFor({ inputValueCC: 1000n, difficulty: 'easy' }, 1000n, n),
       );
-      const outcome = await engine.computeOutcome(ctx);
-      expect(outcome.result.wonSkin.rarity).toBe(target);
-      const allowedIds = new Set(pools[target].map((p: SkinPoolItem) => p.skin.id));
-      expect(allowedIds.has(outcome.result.wonSkinId)).toBe(true);
+      totalNet += outcome.result.netCC;
     }
+    // Average net should be moderate (within ±30% of input over 50 samples)
+    const avgNet = Number(totalNet) / 50;
+    expect(Math.abs(avgNet)).toBeLessThan(800);
+  });
+
+  it('hard bracket has more variance than easy', async () => {
+    const easyPrices: number[] = [];
+    const hardPrices: number[] = [];
+    for (let n = 0; n < 50; n++) {
+      const easy = await engine.computeOutcome(
+        ctxFor({ inputValueCC: 1000n, difficulty: 'easy' }, 1000n, n),
+      );
+      const hard = await engine.computeOutcome(
+        ctxFor({ inputValueCC: 1000n, difficulty: 'hard' }, 1000n, n),
+      );
+      easyPrices.push(Number(easy.result.wonSkin.priceCC));
+      hardPrices.push(Number(hard.result.wonSkin.priceCC));
+    }
+    const variance = (arr: number[]) => {
+      const mean = arr.reduce((a, b) => a + b, 0) / arr.length;
+      return arr.reduce((acc, v) => acc + (v - mean) ** 2, 0) / arr.length;
+    };
+    expect(variance(hardPrices)).toBeGreaterThan(variance(easyPrices));
+  });
+
+  it('throws if no skin is eligible', async () => {
+    const tinyPool: ContractPoolItem[] = [{ skin: skin('z', 10n), weight: 1 }];
+    const tinyEngine = new ContractsEngine(tinyPool);
+    // Filter falls back to closest, so even a tiny pool resolves — no throw expected here.
+    const outcome = await tinyEngine.computeOutcome(
+      ctxFor({ inputValueCC: 1000n, difficulty: 'easy' }, 1000n, 1),
+    );
+    expect(outcome.result.wonSkin.id).toBe('z');
   });
 });

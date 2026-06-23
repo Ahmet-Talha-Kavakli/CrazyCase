@@ -5,7 +5,7 @@ import { useEffect } from 'react';
 import { Coins, Package, RefreshCcw, Sparkles } from 'lucide-react';
 import { useWallet } from '@/lib/store';
 import { Badge } from '@/components/ui/badge';
-import { ccToUsd, formatCC } from '@/lib/format';
+import { formatUsd } from '@/lib/format';
 
 export function BalanceBar() {
   const initialiseIfNeeded = useWallet((s) => s.initialiseIfNeeded);
@@ -31,11 +31,7 @@ export function BalanceBar() {
           <div className="flex items-center gap-2 rounded-[--radius-md] bg-[color:var(--color-surface-tertiary)] px-3.5 py-2 text-sm shadow-[var(--shadow-sm)]">
             <Coins className="h-4 w-4 text-[color:var(--color-accent)]" aria-hidden />
             <span className="font-semibold tabular-nums text-[color:var(--color-label-primary)]">
-              {formatCC(balance)}
-            </span>
-            <span className="text-[12px] text-[color:var(--color-label-tertiary)]">CC</span>
-            <span className="hidden text-[11px] text-[color:var(--color-label-tertiary)] sm:inline">
-              · {ccToUsd(balance)}
+              {formatUsd(balance)}
             </span>
           </div>
 

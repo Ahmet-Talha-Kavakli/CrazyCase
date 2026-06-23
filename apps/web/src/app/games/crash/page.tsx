@@ -3,7 +3,8 @@ import { CrashRoom } from './crash-room';
 
 export const metadata: Metadata = {
   title: 'Crash',
-  description: 'Multiplier 1.00× → ∞. Patlamadan çekil. Provably Fair.',
+  description:
+    'Multiplier rockets from 1.00× until it busts. Cash out before it crashes. Provably fair.',
 };
 
 export default function CrashPage() {

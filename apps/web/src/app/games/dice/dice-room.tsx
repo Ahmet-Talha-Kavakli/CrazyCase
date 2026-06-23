@@ -1,565 +1,412 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import Link from 'next/link';
-import { ChevronLeft, Flame, ShieldCheck, Sparkles } from 'lucide-react';
-import { toast } from 'sonner';
-import {
-  DICE_MAX_TARGET,
-  DICE_MIN_TARGET,
-  diceMultiplier,
-  diceProbability,
-  floorMultiplier,
-  type DiceDirection,
-} from '@crazycase/game-dice';
-import { Card } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
-import { Heading } from '@/components/ui/typography';
+import Image from 'next/image';
+import { Trophy, Volume2, VolumeX } from 'lucide-react';
+import { DICE_DEFAULT_GUESS, DICE_HOUSE_EDGE_PCT } from '@crazycase/game-dice';
 import { useWallet } from '@/lib/store';
-import { useDiceStats, type DiceRoundStat } from '@/lib/dice-stats';
-import { formatCC } from '@/lib/format';
-import { DiceSlider, type RollPin } from './dice-slider';
-import { BetPanel, type DicePhase } from './bet-panel';
-import { HistoryStrip } from './history-strip';
-import { PersonalStats } from './personal-stats';
-import { RoundDetailModal } from './round-detail-modal';
+import { useDiceStats } from '@/lib/dice-stats';
+import { InventorySelectionProvider } from '@/lib/inventory-selection-context';
+import { formatUsd } from '@/lib/format';
+import { CrashFX, type CrashFXHandle } from '../crash/crash-fx';
+import { DiceBetPanel, type BetMode, type PanelPhase } from './bet-panel';
+import { DiceHistoryStrip, type DiceHistoryItem } from './history-strip';
+import { getOrCreateDiceIdentity, type DiceIdentity } from './dice-identity';
+import { playSound, setMuted } from './dice-audio';
+import { Dice3D, DiceNumberFlip } from './dice-3d';
+import './dice.css';
 
-interface Session {
-  sessionId: string;
-  serverSeedHash: string;
-  nonce: number;
+const BIG_WIN_MULT = 5;
+const FIXED_MULTIPLIER = 6 * (1 - DICE_HOUSE_EDGE_PCT / 100);
+
+/**
+ * Map server pool rarity (which can include knife/glove) onto the local
+ * inventory rarity enum (covert is the closest fit for the gold-tier slots).
+ */
+function mapPoolRarity(r: string): 'milspec' | 'restricted' | 'classified' | 'covert' {
+  switch (r) {
+    case 'milspec': return 'milspec';
+    case 'restricted': return 'restricted';
+    case 'classified': return 'classified';
+    case 'covert':
+    case 'knife':
+    case 'glove':
+      return 'covert';
+    default: return 'restricted';
+  }
 }
 
-interface RollResponse {
-  roundId: string;
-  nonce: number;
-  betCC: string;
-  target: number;
-  direction: DiceDirection;
-  roll: number;
-  won: boolean;
-  multiplier: number;
-  probability: number;
-  payoutCC: string;
-  serverSeedHash: string;
-  revealedServerSeed: string;
-  clientSeed: string;
-  rngRaw: string;
+function parseUsdInput(s: string): bigint | null {
+  const t = s.trim().replace(/,/g, '').replace(/^\$/, '');
+  if (t === '') return null;
+  if (!/^\d+(?:\.\d{0,2})?$/.test(t)) return null;
+  const [whole, frac = ''] = t.split('.');
+  const fracPadded = (frac + '00').slice(0, 2);
+  try {
+    const v = BigInt(whole ?? '0') * 100n + BigInt(fracPadded);
+    return v >= 0n ? v : null;
+  } catch {
+    return null;
+  }
 }
-
-const DEFAULT_BET = '100';
-const DEFAULT_TARGET = 50;
-const DEFAULT_DIRECTION: DiceDirection = 'under';
-const ROLL_ANIMATION_MS = 1500;
-const AUTO_ROLL_DELAY_MS = 600;
 
 export function DiceRoom() {
   const balanceCC = useWallet((s) => s.balanceCC);
   const initialiseIfNeeded = useWallet((s) => s.initialiseIfNeeded);
   const debit = useWallet((s) => s.debit);
   const credit = useWallet((s) => s.credit);
-  const recordWalletHistory = useWallet((s) => s.recordHistory);
-  const recordDiceStat = useDiceStats((s) => s.recordRound);
-  const history = useDiceStats((s) => s.rounds);
+  const balance = useMemo(() => {
+    try { return BigInt(balanceCC); } catch { return 0n; }
+  }, [balanceCC]);
 
-  const [session, setSession] = useState<Session | null>(null);
-  const [betInput, setBetInput] = useState(DEFAULT_BET);
-  const [target, setTarget] = useState<number>(DEFAULT_TARGET);
-  const [direction, setDirection] = useState<DiceDirection>(DEFAULT_DIRECTION);
-  const [phase, setPhase] = useState<DicePhase>('idle');
-  const [pin, setPin] = useState<RollPin | null>(null);
-  const [animatedRoll, setAnimatedRoll] = useState<number | null>(null);
-  const [lastOutcome, setLastOutcome] = useState<{
+  const recordStat = useDiceStats((s) => s.recordRound);
+  const localStats = useDiceStats((s) => s.rounds);
+  const inventory = useWallet((s) => s.inventory);
+  const setInventory = useWallet((s) => s.setInventory);
+  const addInventoryItem = useWallet((s) => s.addInventoryItem);
+
+  const [identity, setIdentity] = useState<DiceIdentity | null>(null);
+  const [phase, setPhase] = useState<PanelPhase>('idle');
+  const [mode, setMode] = useState<BetMode>('cc');
+  const [betInput, setBetInput] = useState<string>('1.00');
+  const [guess, setGuess] = useState<number>(DICE_DEFAULT_GUESS);
+  /** Son atılan zar — yüz görseli + 3D cube hedef yüzü. */
+  const [lastRoll, setLastRoll] = useState<number | null>(null);
+  /** Son sonuç (won/lost) — overlay banner için. */
+  const [lastResult, setLastResult] = useState<null | {
     won: boolean;
     payoutCC: bigint;
-    betCC: bigint;
+    roll: number;
     multiplier: number;
-  } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [selectedRound, setSelectedRound] = useState<DiceRoundStat | null>(null);
-  const [modalOpen, setModalOpen] = useState(false);
+    /** Skin name + image when the win was paid in skin (skin mode). */
+    wonSkin: { name: string; imageUrl: string; priceCC: bigint } | null;
+  }>(null);
+  const [muted, setMutedState] = useState<boolean>(false);
 
-  // Auto-roll state
-  const [autoRollCount, setAutoRollCount] = useState(10);
-  const [autoRollEnabled, setAutoRollEnabled] = useState(false);
-  const [autoRollRemaining, setAutoRollRemaining] = useState(0);
-  const autoRollRef = useRef({ enabled: false, remaining: 0 });
+  const fxRef = useRef<CrashFXHandle | null>(null);
+  const boardRef = useRef<HTMLDivElement | null>(null);
 
-  const sessionRequested = useRef(false);
+  // Skin mode — bağlı: kullanıcı sağ envanter sidebar'ından seçim yapar,
+  // InventorySelectionProvider üzerinden buraya akar.
+  const [selectedSkinIds, setSelectedSkinIds] = useState<string[]>([]);
+  const selectedSkinValueCC = useMemo<bigint>(() => {
+    const ids = new Set(selectedSkinIds);
+    return inventory
+      .filter((it) => ids.has(it.instanceId))
+      .reduce<bigint>((sum, it) => sum + it.skin.priceCC, 0n);
+  }, [selectedSkinIds, inventory]);
+  const onClearSkins = useCallback(() => setSelectedSkinIds([]), []);
 
+  // Init
   useEffect(() => {
-    initialiseIfNeeded();
+    setIdentity(getOrCreateDiceIdentity());
+    initialiseIfNeeded?.();
   }, [initialiseIfNeeded]);
 
+  useEffect(() => { setMuted(muted); }, [muted]);
+
+  // Session init (server tarafında lazy; ilk roll'da otomatik kurar, manual init gerekmez)
+  // ama existing pattern için bir kez warm-up:
   useEffect(() => {
-    if (sessionRequested.current) return;
-    sessionRequested.current = true;
-    fetch('/api/games/dice/session/init', { method: 'POST' })
-      .then((r) => r.json() as Promise<Session>)
-      .then(setSession)
-      .catch(() => setError('Provably Fair oturumu açılamadı. Sayfayı yenile.'));
-  }, []);
+    if (identity === null) return;
+    void fetch('/api/games/dice/session/init', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        clientPlayerId: identity.playerId,
+        clientUsername: identity.username,
+      }),
+    }).catch(() => { /* ignore */ });
+  }, [identity]);
 
-  const balance = BigInt(balanceCC);
-  const previewMultiplier = useMemo(
-    () => floorMultiplier(diceMultiplier(target, direction)),
-    [target, direction],
-  );
-  const previewProbability = useMemo(
-    () => diceProbability(target, direction) * 100,
-    [target, direction],
-  );
+  // Roll
+  const handleRoll = useCallback(async () => {
+    if (identity === null || phase !== 'idle') return;
 
-  // ── Roll ────────────────────────────────────────────────────────────────────
-
-  const performRoll = useCallback(async (): Promise<RollResponse | null> => {
-    if (session === null) return null;
-
-    setError(null);
-    const bet = parsePositiveBigInt(betInput);
-    if (bet === null) {
-      setError('Geçerli bir bahis miktarı gir.');
-      return null;
-    }
-    if (bet < 10n) {
-      setError('En düşük bahis 10 CC.');
-      return null;
-    }
-    if (bet > balance) {
-      setError('Yetersiz bakiye.');
-      return null;
-    }
-
-    const debited = debit(bet);
-    if (!debited) {
-      setError('Bakiye çekilemedi.');
-      return null;
+    const betCC = mode === 'skin' ? selectedSkinValueCC : (parseUsdInput(betInput) ?? 0n);
+    const sourceInventoryId = mode === 'skin' ? (selectedSkinIds[0] ?? null) : null;
+    if (mode === 'cc') {
+      if (betCC < 10n) return;
+      if (betCC > balance) return;
+      if (!debit(betCC)) return;
+    } else if (sourceInventoryId === null) {
+      return;
     }
 
     setPhase('rolling');
-    setLastOutcome(null);
+    setLastResult(null);
+    playSound('roll-start');
 
     try {
-      const response = await fetch('/api/games/dice/round/roll', {
+      const res = await fetch('/api/games/dice/round/roll', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          sessionId: session.sessionId,
-          betCC: bet.toString(),
-          target,
-          direction,
+          mode,
+          betCC: mode === 'cc' ? betCC.toString() : undefined,
+          sourceInventoryId: mode === 'skin' ? sourceInventoryId : undefined,
+          guess,
+          clientPlayerId: identity.playerId,
+          clientUsername: identity.username,
         }),
       });
-      if (!response.ok) {
-        const data = (await response.json().catch(() => ({}))) as { error?: string };
-        credit(bet);
-        setPhase('idle');
-        throw new Error(data.error ?? `Roll reddedildi (${response.status})`);
+      if (!res.ok) {
+        const json = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(json.error ?? 'Roll başarısız');
       }
-      const data = (await response.json()) as RollResponse;
-
-      // Animate the counter for ROLL_ANIMATION_MS, then settle.
-      await animateRoll(data.roll, setAnimatedRoll);
-
-      const payout = BigInt(data.payoutCC);
-      if (payout > 0n) credit(payout);
-
-      setPin({
-        key: data.roundId,
-        roll: data.roll,
-        won: data.won,
-        bornAt: Date.now(),
-      });
-      setLastOutcome({
-        won: data.won,
-        payoutCC: payout,
-        betCC: bet,
-        multiplier: data.multiplier,
-      });
-      setPhase('settled');
-      setSession((s) => (s !== null ? { ...s, nonce: data.nonce } : s));
-
-      // Stats + history
-      const stat: DiceRoundStat = {
-        roundId: data.roundId,
-        betCC: bet.toString(),
-        payoutCC: data.payoutCC,
-        multiplier: data.multiplier,
-        probability: data.probability,
-        target: data.target,
-        direction: data.direction,
-        roll: data.roll,
-        won: data.won,
-        serverSeedHash: data.serverSeedHash,
-        revealedServerSeed: data.revealedServerSeed,
-        clientSeed: data.clientSeed,
-        nonce: data.nonce,
-        rngRaw: data.rngRaw,
-        endedAt: Date.now(),
+      const json = (await res.json()) as {
+        ok: boolean;
+        roll: {
+          roundId: string;
+          roll: number;
+          guess: number;
+          won: boolean;
+          multiplier: number;
+          betCC: string;
+          payoutCC: string;
+          wonSkin: {
+            id: string;
+            inventoryId: string;
+            name: string;
+            imageUrl: string;
+            rarity: string;
+            priceCC: string;
+          } | null;
+        };
       };
-      recordDiceStat(stat);
-      recordWalletHistory({
-        roundId: `dice-${data.roundId}`,
-        gameType: 'dice',
-        caseName: 'Dice',
-        wonSkinName: data.won
-          ? `Win · ${data.multiplier.toFixed(2)}× · ${data.direction === 'under' ? '<' : '>'} ${data.target.toFixed(2)}`
-          : `Loss · roll ${data.roll.toFixed(2)} · ${data.direction === 'under' ? '<' : '>'} ${data.target.toFixed(2)}`,
-        wonSkinRarity: data.won ? 'covert' : 'classified',
-        wonSkinPriceCC: data.payoutCC,
-        costCC: bet.toString(),
-        serverSeedHash: data.serverSeedHash,
-        clientSeed: data.clientSeed,
-        nonce: data.nonce,
-        rngRaw: data.rngRaw,
-        endedAt: Date.now(),
-      });
+      const r = json.roll;
+      const payoutCC = BigInt(r.payoutCC);
 
-      const net = payout - bet;
-      if (data.won) {
-        toast.success(`${data.multiplier.toFixed(2)}× · Kazandın`, {
-          description: `+${formatCC(net)} CC (roll ${data.roll.toFixed(2)})`,
-          icon: <Sparkles className="h-4 w-4 text-[color:var(--color-system-green)]" aria-hidden />,
-        });
-      } else {
-        toast.error('Kaybettin', {
-          description: `−${formatCC(bet)} CC (roll ${data.roll.toFixed(2)})`,
-          icon: <Flame className="h-4 w-4 text-[color:var(--color-system-red)]" aria-hidden />,
-        });
+      // Skin mode: the server already DELETEd the source inventory row.
+      // Drop it from the local store so the sidebar updates immediately.
+      if (mode === 'skin' && sourceInventoryId !== null) {
+        setInventory(inventory.filter((it) => it.instanceId !== sourceInventoryId));
+        setSelectedSkinIds([]);
       }
 
-      return data;
+      // Spin sırasında ~3sn cube döner, sonra durur.
+      window.setTimeout(() => {
+        setLastRoll(r.roll);
+        setPhase(r.won ? 'settled-win' : 'settled-bust');
+
+        if (r.won) {
+          if (mode === 'cc') credit(payoutCC);
+          if (mode === 'skin' && r.wonSkin !== null) {
+            addInventoryItem({
+              instanceId: r.wonSkin.inventoryId,
+              skin: {
+                id: r.wonSkin.id,
+                weapon: r.wonSkin.name.split(' | ')[0] ?? '',
+                name: r.wonSkin.name.split(' | ')[1]?.split(' (')[0] ?? r.wonSkin.name,
+                rarity: mapPoolRarity(r.wonSkin.rarity),
+                exterior: 'FT',
+                priceCC: BigInt(r.wonSkin.priceCC),
+                imageUrl: r.wonSkin.imageUrl,
+              },
+              acquiredAt: Date.now(),
+              source: 'trade',
+            });
+          }
+          playSound(r.multiplier >= BIG_WIN_MULT ? 'big-win' : 'win');
+          const board = boardRef.current;
+          if (board) {
+            const rect = board.getBoundingClientRect();
+            fxRef.current?.flashWin();
+            fxRef.current?.fireConfetti({
+              x: rect.left + rect.width / 2,
+              y: rect.top + rect.height / 3,
+              intensity: r.multiplier >= BIG_WIN_MULT ? 1.6 : 0.8,
+            });
+            if (r.multiplier >= BIG_WIN_MULT) {
+              fxRef.current?.shakeScreen('soft');
+            }
+          }
+        } else {
+          playSound('loss');
+          fxRef.current?.flashCrash();
+        }
+
+        setLastResult({
+          won: r.won,
+          payoutCC,
+          roll: r.roll,
+          multiplier: r.multiplier,
+          wonSkin: r.wonSkin === null ? null : {
+            name: r.wonSkin.name,
+            imageUrl: r.wonSkin.imageUrl,
+            priceCC: BigInt(r.wonSkin.priceCC),
+          },
+        });
+
+        recordStat({
+          roundId: r.roundId,
+          betCC: r.betCC,
+          payoutCC: r.payoutCC,
+          multiplier: r.multiplier,
+          guess: r.guess,
+          roll: r.roll,
+          won: r.won,
+          endedAt: Date.now(),
+        });
+
+        // 2500ms sonra phase'i temizle, lastResult banner kalır
+        window.setTimeout(() => {
+          setPhase('idle');
+        }, 2500);
+      }, 3000);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Zar atılamadı.');
-      return null;
+      // Geri ödeme
+      if (mode === 'cc' && betCC > 0n) credit(betCC);
+      setPhase('idle');
+      console.warn('[dice] roll failed', err);
     }
-  }, [session, betInput, balance, target, direction, debit, credit, recordDiceStat, recordWalletHistory]);
+  }, [identity, phase, mode, betInput, balance, guess, debit, credit, recordStat, selectedSkinIds, selectedSkinValueCC, inventory, setInventory, addInventoryItem]);
 
-  const onRoll = useCallback(() => {
-    if (phase === 'rolling' || autoRollEnabled) return;
-    void performRoll();
-  }, [phase, autoRollEnabled, performRoll]);
+  const historyItems: DiceHistoryItem[] = useMemo(() => (
+    localStats.slice(0, 30).map((r) => ({
+      roundId: r.roundId,
+      multiplier: r.multiplier,
+      roll: r.roll,
+      guess: r.guess,
+      won: r.won,
+    }))
+  ), [localStats]);
 
-  // ── Auto-roll loop ──────────────────────────────────────────────────────────
-
-  const stopAutoRoll = useCallback(() => {
-    autoRollRef.current.enabled = false;
-    autoRollRef.current.remaining = 0;
-    setAutoRollEnabled(false);
-    setAutoRollRemaining(0);
-  }, []);
-
-  const startAutoRoll = useCallback(async () => {
-    if (session === null || autoRollEnabled || phase === 'rolling') return;
-    if (autoRollCount < 1) return;
-    autoRollRef.current = { enabled: true, remaining: autoRollCount };
-    setAutoRollEnabled(true);
-    setAutoRollRemaining(autoRollCount);
-
-    while (autoRollRef.current.enabled && autoRollRef.current.remaining > 0) {
-      const ok = await performRoll();
-      if (ok === null) {
-        // an error stopped us (e.g. bankroll exhausted)
-        break;
-      }
-      autoRollRef.current.remaining -= 1;
-      setAutoRollRemaining(autoRollRef.current.remaining);
-      if (!autoRollRef.current.enabled || autoRollRef.current.remaining <= 0) break;
-      await sleep(AUTO_ROLL_DELAY_MS);
-    }
-    stopAutoRoll();
-  }, [session, autoRollEnabled, phase, autoRollCount, performRoll, stopAutoRoll]);
-
-  const onAutoRollToggle = useCallback(() => {
-    if (autoRollEnabled) stopAutoRoll();
-    else void startAutoRoll();
-  }, [autoRollEnabled, stopAutoRoll, startAutoRoll]);
-
-  // ── Render helpers ──────────────────────────────────────────────────────────
-
-  const bigDisplay = useMemo(() => {
-    if (phase === 'rolling' && animatedRoll !== null) {
-      return { value: animatedRoll.toFixed(2), tone: 'pending' as const };
-    }
-    if (pin !== null) {
-      return { value: pin.roll.toFixed(2), tone: pin.won ? ('win' as const) : ('loss' as const) };
-    }
-    return { value: '00.00', tone: 'idle' as const };
-  }, [phase, animatedRoll, pin]);
-
-  const overlayLabel =
-    phase === 'rolling'
-      ? 'ZAR DÖNÜYOR'
-      : pin !== null
-        ? pin.won
-          ? `KAZANDIN · ${lastOutcome?.multiplier.toFixed(2)}×`
-          : 'KAYBETTIN'
-        : 'ZARI AT';
-
-  const overlayColor =
-    phase === 'rolling'
-      ? 'var(--color-label-secondary)'
-      : pin !== null
-        ? pin.won
-          ? 'var(--color-system-green)'
-          : 'var(--color-system-red)'
-        : 'var(--color-label-secondary)';
+  // 3D cube'un göstereceği yüz: rolling iken son rolled (yoksa default 6); rolling=false ise lastRoll
+  const displayFace = lastRoll ?? guess;
 
   return (
-    <section className="space-y-4">
-      <style>{`
-        @keyframes dice-pop {
-          0%   { transform: scale(0.7); opacity: 0; }
-          70%  { transform: scale(1.06); opacity: 1; }
-          100% { transform: scale(1); opacity: 1; }
-        }
-        @keyframes dice-pulse-num {
-          0% { transform: scale(1); }
-          40% { transform: scale(1.06); }
-          100% { transform: scale(1); }
-        }
-        .dice-num {
-          animation: dice-pulse-num 240ms ease-out;
-        }
-      `}</style>
+    <InventorySelectionProvider
+      value={{
+        selectedIds: selectedSkinIds,
+        onSelectionChange: (ids) => setSelectedSkinIds(ids.slice(0, 1)),
+        disabled: phase !== 'idle' || mode !== 'skin',
+      }}
+    >
+    <div className="dice-page">
+      <CrashFX containerRef={boardRef} handleRef={fxRef} />
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <Link
-          href="/"
-          className="inline-flex items-center gap-1 text-sm text-[color:var(--color-label-secondary)] hover:text-[color:var(--color-label-primary)]"
-        >
-          <ChevronLeft className="h-4 w-4" aria-hidden />
-          Tüm oyunlar
-        </Link>
-        <div className="flex items-center gap-2">
-          <Badge size="sm" tone="accent">
-            Dice · Hi-Lo · Beta
-          </Badge>
-          {session !== null && (
-            <details className="rounded-[--radius-md] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-secondary)] px-3 py-1.5 text-xs">
-              <summary className="flex cursor-pointer items-center gap-1.5 text-[color:var(--color-label-secondary)]">
-                <ShieldCheck className="h-3.5 w-3.5 text-[color:var(--color-accent)]" aria-hidden />
-                Provably Fair
-              </summary>
-              <dl className="mt-2 space-y-1 font-mono text-[10px] text-[color:var(--color-label-secondary)]">
-                <div>
-                  <dt className="inline text-[color:var(--color-label-tertiary)]">Hash:</dt>{' '}
-                  <dd className="inline break-all">{session.serverSeedHash}</dd>
-                </div>
-                <div>
-                  <dt className="inline text-[color:var(--color-label-tertiary)]">Nonce:</dt>{' '}
-                  <dd className="inline tabular-nums">{session.nonce}</dd>
-                </div>
-              </dl>
-            </details>
-          )}
-        </div>
-      </div>
-
-      <Card variant="solid" padding="sm" radius="md">
-        <HistoryStrip
-          rounds={history.slice(0, 30)}
-          onSelect={(r) => {
-            setSelectedRound(r);
-            setModalOpen(true);
-          }}
+      {/* Hero */}
+      <section className="dice-hero">
+        <Image
+          src="/scenes/dice-hero.jpg"
+          alt=""
+          aria-hidden
+          fill
+          priority
+          sizes="(max-width: 1280px) 100vw, 1180px"
+          className="dice-hero__bg"
         />
-      </Card>
+        <div className="dice-hero__veil" aria-hidden />
+        <div className="dice-hero__content">
+          <div className="dice-hero__badge">1-6 · %16.67 şans · 5.7× ödül</div>
+          <h1 className="dice-hero__title">Dice</h1>
+          <p className="dice-hero__sub">
+            Bir sayı seç, zarı at. Tuttursan 5.7× kazanırsın. Provably Fair.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setMutedState((m) => !m)}
+          className="dice-hero__mute"
+          aria-label={muted ? 'Sesi aç' : 'Sesi kapat'}
+        >
+          {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+        </button>
+      </section>
 
-      <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
-        <Card variant="glass" padding="none" radius="xl" className="flex flex-col overflow-hidden">
-          <div className="grid gap-6 p-4 sm:p-6 md:grid-cols-[1.2fr_1fr] md:items-center">
-            {/* Slider centerpiece */}
-            <div className="min-w-0">
-              <DiceSlider
-                target={target}
-                direction={direction}
-                onTargetChange={setTarget}
-                onDirectionChange={setDirection}
-                pin={pin}
-                locked={phase === 'rolling' || autoRollEnabled}
-              />
-              <div className="mt-2 text-center text-[11px] text-[color:var(--color-label-tertiary)]">
-                Tutamacı sürükle · ok tuşları (Shift büyük adım) · uçlara Home/End
+      <div className="dice-page__body">
+        <aside className="dice-page__sidebar">
+          <DiceBetPanel
+            mode={mode}
+            onChangeMode={setMode}
+            betInput={betInput}
+            onChangeBetInput={setBetInput}
+            balanceCC={balance}
+            guess={guess}
+            onChangeGuess={setGuess}
+            phase={phase}
+            multiplier={FIXED_MULTIPLIER}
+            onRoll={handleRoll}
+            selectedSkinCount={selectedSkinIds.length}
+            selectedSkinValueCC={selectedSkinValueCC}
+            onClearSkins={onClearSkins}
+          />
+        </aside>
+
+        <section className="dice-page__board" ref={boardRef}>
+          <div className="dice-board-shell">
+            <div className="dice-board-stats">
+              <div>
+                <span className="dice-board-stats__label">Tahmin</span>
+                <span className="dice-board-stats__value">{guess}</span>
+              </div>
+              <div>
+                <span className="dice-board-stats__label">Sonuç</span>
+                <span className="dice-board-stats__value dice-board-stats__value--accent">
+                  <DiceNumberFlip value={phase === 'rolling' ? null : lastRoll} />
+                </span>
+              </div>
+              <div>
+                <span className="dice-board-stats__label">Ödül</span>
+                <span className="dice-board-stats__value">
+                  {FIXED_MULTIPLIER.toFixed(2)}×
+                </span>
               </div>
             </div>
 
-            {/* Big roll display */}
-            <div className="flex flex-col items-center justify-center gap-1 text-center md:items-start md:text-left">
-              <div
-                className="text-[10px] font-semibold uppercase tracking-[0.3em]"
-                style={{ color: overlayColor }}
-              >
-                {overlayLabel}
-              </div>
-              <div
-                key={bigDisplay.value + bigDisplay.tone}
-                className="dice-num font-bold tabular-nums"
-                style={{
-                  fontSize: 'clamp(48px, 9vw, 88px)',
-                  lineHeight: 1,
-                  color:
-                    bigDisplay.tone === 'win'
-                      ? 'var(--color-system-green)'
-                      : bigDisplay.tone === 'loss'
-                        ? 'var(--color-system-red)'
-                        : 'var(--color-label-primary)',
-                  textShadow:
-                    bigDisplay.tone === 'win'
-                      ? '0 0 60px var(--color-system-green)44'
-                      : bigDisplay.tone === 'loss'
-                        ? '0 0 60px var(--color-system-red)44'
-                        : '0 0 60px var(--color-accent)44',
-                }}
-              >
-                {bigDisplay.value}
-              </div>
+            <div className="dice-board-cube">
+              <Dice3D
+                face={displayFace}
+                rolling={phase === 'rolling'}
+                size={260}
+              />
+            </div>
 
-              <div className="mt-3 rounded-[--radius-md] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-tertiary)] px-3 py-2 text-[12px] tabular-nums">
-                <div className="flex items-center gap-2">
-                  <span className="text-[color:var(--color-label-tertiary)]">Pick:</span>
-                  <span className="font-semibold text-[color:var(--color-label-primary)]">
-                    {direction === 'under' ? '< ' : '> '}
-                    {target.toFixed(2)}
-                  </span>
-                  <span className="mx-1 text-[color:var(--color-label-tertiary)]">·</span>
-                  <span className="font-semibold text-[color:var(--color-accent)]">
-                    {previewMultiplier.toFixed(2)}×
-                  </span>
-                  <span className="mx-1 text-[color:var(--color-label-tertiary)]">·</span>
-                  <span className="font-semibold text-[color:var(--color-system-green)]">
-                    {previewProbability.toFixed(2)}%
-                  </span>
-                </div>
-              </div>
-
-              {lastOutcome !== null && phase === 'settled' && (
-                <div
-                  className="mt-1 inline-flex items-center gap-1.5 text-[12px]"
-                  style={{
-                    color: lastOutcome.won
-                      ? 'var(--color-system-green)'
-                      : 'var(--color-system-red)',
-                  }}
-                >
-                  {lastOutcome.won ? (
+            {lastResult !== null && phase !== 'rolling' && (
+              <div
+                className="dice-board-banner"
+                data-won={lastResult.won}
+              >
+                {lastResult.won ? (
+                  lastResult.wonSkin !== null ? (
                     <>
-                      <Sparkles className="h-3.5 w-3.5" aria-hidden /> +
-                      {formatCC(lastOutcome.payoutCC - lastOutcome.betCC)} CC
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img className="dice-board-banner__skin" src={lastResult.wonSkin.imageUrl} alt="" />
+                      <span className="dice-board-banner__label">Kazandın</span>
+                      <span className="dice-board-banner__amount">
+                        {lastResult.wonSkin.name} · {formatUsd(lastResult.wonSkin.priceCC)}
+                      </span>
                     </>
                   ) : (
                     <>
-                      <Flame className="h-3.5 w-3.5" aria-hidden /> −{formatCC(lastOutcome.betCC)} CC
+                      <span className="dice-board-banner__label">Kazandın</span>
+                      <span className="dice-board-banner__amount">
+                        +{formatUsd(lastResult.payoutCC - (parseUsdInput(betInput) ?? 0n))}
+                      </span>
                     </>
-                  )}
-                </div>
-              )}
-            </div>
+                  )
+                ) : (
+                  <>
+                    <span className="dice-board-banner__label">Tutmadı</span>
+                    <span className="dice-board-banner__amount">Zar {lastResult.roll} geldi</span>
+                  </>
+                )}
+              </div>
+            )}
           </div>
 
-          <BetPanel
-            phase={phase}
-            betInput={betInput}
-            onBetChange={setBetInput}
-            onRoll={onRoll}
-            balance={balance}
-            sessionReady={session !== null}
-            autoRollEnabled={autoRollEnabled}
-            autoRollRemaining={autoRollRemaining}
-            autoRollCount={autoRollCount}
-            onAutoRollCountChange={setAutoRollCount}
-            onAutoRollToggle={onAutoRollToggle}
-          />
-
-          {error !== null && (
-            <div className="border-t border-[color:var(--color-system-red)]/40 bg-[color:var(--color-system-red)]/10 px-4 py-2 text-center text-sm text-[color:var(--color-system-red)]">
-              {error}
+          {historyItems.length > 0 && (
+            <div className="dice-recent">
+              <span className="dice-recent__label">
+                <Trophy size={14} /> Son atışlar
+              </span>
+              <DiceHistoryStrip rounds={historyItems} />
             </div>
           )}
-        </Card>
-
-        <div className="space-y-4">
-          <BalanceCard balance={balance} />
-          <PersonalStats />
-        </div>
+        </section>
       </div>
-
-      <RoundDetailModal open={modalOpen} onOpenChange={setModalOpen} round={selectedRound} />
-    </section>
+    </div>
+    </InventorySelectionProvider>
   );
 }
-
-function BalanceCard({ balance }: { balance: bigint }) {
-  return (
-    <Card variant="solid" padding="md" radius="lg">
-      <Heading level="headline" as="h3" className="mb-2">
-        Bakiye
-      </Heading>
-      <div className="text-[24px] font-bold tabular-nums text-[color:var(--color-label-primary)]">
-        {formatCC(balance)}
-        <span className="ml-2 text-[12px] font-medium text-[color:var(--color-label-tertiary)]">
-          CC
-        </span>
-      </div>
-      <div className="mt-1 text-[11px] text-[color:var(--color-label-tertiary)]">
-        Free Play oturumu · bakiye lokal olarak saklanır
-      </div>
-    </Card>
-  );
-}
-
-/**
- * Animate a counter that "spins" from a noisy starting value toward the true
- * roll result. ~1.5s total, with deceleration in the last 400ms.
- */
-async function animateRoll(target: number, setValue: (v: number | null) => void): Promise<void> {
-  const start = performance.now();
-  const duration = ROLL_ANIMATION_MS;
-  return new Promise((resolve) => {
-    function frame() {
-      const t = Math.min(1, (performance.now() - start) / duration);
-      // Smooth approach: spend the first 70% jittering, then ease into the final value.
-      if (t < 0.7) {
-        // pseudo-noise drawn from a deterministic-ish jittered uniform
-        const jitter = Math.random() * 100;
-        setValue(jitter);
-        requestAnimationFrame(frame);
-      } else {
-        const approach = (t - 0.7) / 0.3; // 0 → 1
-        const eased = 1 - Math.pow(1 - approach, 3); // ease-out cubic
-        // interpolate between a "near" jitter and the target
-        const last = target * eased + Math.random() * 100 * (1 - eased);
-        setValue(last);
-        if (t < 1) {
-          requestAnimationFrame(frame);
-        } else {
-          setValue(target);
-          // Let the final value linger for a beat so the user sees the result
-          // before the pin/big-display take over.
-          setTimeout(() => {
-            setValue(null);
-            resolve();
-          }, 120);
-        }
-      }
-    }
-    requestAnimationFrame(frame);
-  });
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function parsePositiveBigInt(s: string): bigint | null {
-  const t = s.trim();
-  if (!/^\d+$/.test(t)) return null;
-  try {
-    return BigInt(t);
-  } catch {
-    return null;
-  }
-}
-
-// Re-export constants for any callers wanting to introspect (kept symbol stable).
-export const DICE_BOUNDS = { min: DICE_MIN_TARGET, max: DICE_MAX_TARGET };

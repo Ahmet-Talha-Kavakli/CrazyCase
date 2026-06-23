@@ -2,7 +2,7 @@ import Image from 'next/image';
 import { Card } from '@/components/ui/card';
 import { Heading, Text } from '@/components/ui/typography';
 import { RarityBadge } from '@/components/skin/rarity-badge';
-import { ccToUsd, formatCC, rarityColor } from '@/lib/format';
+import { formatUsd, rarityColor } from '@/lib/format';
 
 interface Props {
   name: string;
@@ -47,11 +47,10 @@ export function CaseHero({ name, imageUrl, priceCC, poolSize, topSkinName, topSk
         <div className="mt-6 flex items-baseline gap-4">
           <div>
             <div className="text-[40px] font-bold leading-none tabular-nums text-[color:var(--color-label-primary)]">
-              {formatCC(priceCC)}
-              <span className="ml-2 text-[16px] font-medium text-[color:var(--color-label-tertiary)]">CC</span>
+              {formatUsd(priceCC)}
             </div>
             <Text variant="footnote" className="mt-1">
-              ≈ {ccToUsd(priceCC)} · {poolSize} skin
+              {poolSize} skin
             </Text>
           </div>
         </div>

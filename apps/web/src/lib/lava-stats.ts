@@ -10,6 +10,9 @@ export interface LavaRoundStat {
   multiplier: number;
   busted: boolean;
   endedAt: number;
+  /** First cell the player picked when placing the bet — used for the colored
+   *  dot in the history panel. Optional for back-compat. */
+  firstPickIndex?: number;
 }
 
 interface LavaStatsState {

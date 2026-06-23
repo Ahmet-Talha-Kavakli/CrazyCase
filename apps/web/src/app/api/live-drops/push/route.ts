@@ -12,7 +12,6 @@ const ALLOWED_GAMES: LiveDropGame[] = [
   'plinko',
   'dice',
   'tower',
-  'wheel',
 ];
 
 interface Body {

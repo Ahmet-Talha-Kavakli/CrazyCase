@@ -1,190 +1,209 @@
 'use client';
 
-import { useState } from 'react';
-import { Coins, Sparkles } from 'lucide-react';
+import Image from 'next/image';
 import type { CoinflipSide } from '@crazycase/game-coinflip';
-import { Card } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Heading, Text } from '@/components/ui/typography';
-import { formatCC } from '@/lib/format';
-import { sideColor, sideLabel, sideName } from './side-tokens';
+import { formatUsd, parseUsd } from '@/lib/format';
+import { sfxClick } from './coinflip-audio';
 
 interface Props {
-  balance: bigint;
+  side: CoinflipSide;
+  onChangeSide: (side: CoinflipSide) => void;
+  betInput: string;
+  onChangeBet: (v: string) => void;
+  balanceCC: bigint;
+  signedIn: boolean;
+  onCreate: () => void;
   disabled: boolean;
-  submitting: boolean;
-  onSubmit: (side: CoinflipSide, betCC: bigint) => Promise<void> | void;
 }
 
-const PRESETS = ['½', '×2', 'max'] as const;
-const QUICK_AMOUNTS = [100n, 500n, 1000n, 5000n, 25_000n];
+const QUICK = [
+  { label: '½',   op: (v: bigint) => v / 2n },
+  { label: '2×',  op: (v: bigint) => v * 2n },
+  { label: '5×',  op: (v: bigint) => v * 5n },
+];
 
-export function CreateForm({ balance, disabled, submitting, onSubmit }: Props) {
-  const [side, setSide] = useState<CoinflipSide>('T');
-  const [betInput, setBetInput] = useState('100');
-  const [error, setError] = useState<string | null>(null);
+const MIN_BET_CC = 10n;
+const MAX_BET_CC = 100_000n; // $1,000
 
-  const onPreset = (preset: (typeof PRESETS)[number]) => {
-    const current = parsePositiveBigInt(betInput) ?? 0n;
-    if (preset === '½') {
-      setBetInput((current === 0n ? 100n : current / 2n).toString());
-    } else if (preset === '×2') {
-      const candidate = current === 0n ? 100n : current * 2n;
-      setBetInput((candidate > balance ? balance : candidate).toString());
-    } else if (preset === 'max') {
-      setBetInput(balance.toString());
-    }
-  };
+function centsToInput(cents: bigint): string {
+  const negative = cents < 0n;
+  const abs = negative ? -cents : cents;
+  const dollars = abs / 100n;
+  const rem = abs % 100n;
+  return `${negative ? '-' : ''}${dollars.toString()}.${rem.toString().padStart(2, '0')}`;
+}
 
-  const submit = async () => {
-    const bet = parsePositiveBigInt(betInput);
-    if (bet === null || bet < 10n) {
-      setError('En düşük bahis 10 CC.');
-      return;
-    }
-    if (bet > balance) {
-      setError('Yetersiz bakiye.');
-      return;
-    }
-    if (bet > 10_000_000n) {
-      setError('En yüksek bahis 10.000.000 CC.');
-      return;
-    }
-    setError(null);
-    await onSubmit(side, bet);
-  };
+export function CreateForm({
+  side, onChangeSide, betInput, onChangeBet, balanceCC, signedIn, onCreate, disabled,
+}: Props) {
+  const parsed = parseUsd(betInput);
+  const bet = parsed ?? 0n;
+  const insufficient = bet > balanceCC;
+  const tooSmall = bet < MIN_BET_CC;
+  const valid = !insufficient && !tooSmall;
+  const canCreate = signedIn && valid && !disabled;
+
+  let ctaLabel = 'Maç Oluştur';
+  if (!signedIn) ctaLabel = 'Giriş Yap';
+  else if (tooSmall) ctaLabel = 'En Az $0.10';
+  else if (insufficient) ctaLabel = 'Bakiye Yetersiz';
 
   return (
-    <Card variant="solid" padding="md" radius="lg" className="flex flex-col gap-3">
-      <div className="flex items-center justify-between">
-        <Heading level="headline" as="h3">
-          Coinflip oluştur
-        </Heading>
-        <Text variant="caption" as="span">
-          Bakiye {formatCC(balance)} CC
-        </Text>
+    <section
+      className="overflow-hidden rounded-2xl border"
+      style={{ borderColor: 'rgba(255,255,255,0.06)', background: '#13161c' }}
+    >
+      <div className="border-b px-5 py-3" style={{ borderColor: 'rgba(255,255,255,0.06)' }}>
+        <h2 className="text-[14px] font-bold uppercase tracking-widest" style={{ color: 'rgba(255,255,255,0.96)' }}>
+          Yeni Maç
+        </h2>
       </div>
 
-      <div>
-        <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[color:var(--color-label-tertiary)]">
-          Tarafını seç
-        </div>
-        <div className="grid grid-cols-2 gap-2">
-          <SideButton side="T" active={side === 'T'} onClick={() => setSide('T')} />
-          <SideButton side="CT" active={side === 'CT'} onClick={() => setSide('CT')} />
-        </div>
-      </div>
-
-      <div>
-        <div className="mb-1.5 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-[color:var(--color-label-tertiary)]">
-          <span className="flex items-center gap-1">
-            <Coins className="h-3 w-3" aria-hidden />
-            Bahis
-          </span>
-          <div className="flex gap-1">
-            {PRESETS.map((p) => (
-              <button
-                key={p}
-                type="button"
-                onClick={() => onPreset(p)}
-                disabled={disabled}
-                className="rounded-[--radius-sm] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-tertiary)] px-1.5 py-0.5 text-[9px] font-semibold text-[color:var(--color-label-secondary)] transition hover:bg-[color:var(--color-surface-secondary)] disabled:opacity-40"
-              >
-                {p}
-              </button>
-            ))}
+      <div className="flex flex-col gap-4 px-5 py-4">
+        {/* Side picker */}
+        <div>
+          <div className="mb-1.5 text-[10px] font-bold uppercase tracking-widest" style={{ color: 'rgba(255,255,255,0.4)' }}>
+            Tarafını seç
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <SideButton
+              side="T"
+              active={side === 'T'}
+              onClick={() => { sfxClick(); onChangeSide('T'); }}
+            />
+            <SideButton
+              side="CT"
+              active={side === 'CT'}
+              onClick={() => { sfxClick(); onChangeSide('CT'); }}
+            />
           </div>
         </div>
-        <div className="flex h-12 items-center rounded-[--radius-md] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-tertiary)] px-3 focus-within:border-[color:var(--color-accent)]">
-          <input
-            value={betInput}
-            inputMode="decimal"
-            onChange={(e) => setBetInput(e.target.value)}
-            disabled={disabled}
-            placeholder="100"
-            className="w-full bg-transparent text-[15px] font-semibold tabular-nums text-[color:var(--color-label-primary)] focus:outline-none disabled:opacity-50"
-            aria-label="Bahis miktarı"
-          />
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-[color:var(--color-label-tertiary)]">
-            CC
-          </span>
-        </div>
-        <div className="mt-1.5 flex flex-wrap gap-1">
-          {QUICK_AMOUNTS.map((a) => (
-            <button
-              key={a.toString()}
-              type="button"
-              onClick={() => setBetInput(a.toString())}
-              disabled={disabled}
-              className="rounded-[--radius-sm] bg-[color:var(--color-surface-tertiary)] px-2 py-0.5 text-[10px] font-medium tabular-nums text-[color:var(--color-label-secondary)] transition hover:bg-[color:var(--color-surface-secondary)] disabled:opacity-40"
-            >
-              {formatCC(a)}
-            </button>
-          ))}
-        </div>
-      </div>
 
-      <Button
-        size="lg"
-        fullWidth
-        onClick={submit}
-        disabled={disabled}
-        loading={submitting}
-        leftIcon={<Sparkles className="h-4 w-4" aria-hidden />}
-      >
-        Coinflip oluştur
-      </Button>
-      {error !== null && (
-        <div className="rounded-[--radius-sm] border border-[color:var(--color-system-red)]/40 bg-[color:var(--color-system-red)]/10 px-2 py-1.5 text-center text-[12px] text-[color:var(--color-system-red)]">
-          {error}
+        {/* Bet input */}
+        <div>
+          <div className="mb-1.5 flex items-center justify-between">
+            <div className="text-[10px] font-bold uppercase tracking-widest" style={{ color: 'rgba(255,255,255,0.4)' }}>
+              Bahis
+            </div>
+            <div className="text-[10px] tabular-nums" style={{ color: 'rgba(255,255,255,0.5)' }}>
+              Bakiye: <span className="font-semibold" style={{ color: 'rgba(255,255,255,0.85)' }}>{formatUsd(balanceCC)}</span>
+            </div>
+          </div>
+          <div
+            className="flex h-12 items-center rounded-lg border px-3"
+            style={{ borderColor: 'rgba(255,255,255,0.08)', background: '#0f1217' }}
+          >
+            <span className="text-[16px] font-bold" style={{ color: '#10b981' }}>$</span>
+            <input
+              value={betInput}
+              onChange={(e) => {
+                const raw = e.target.value.replace(/[^\d.]/g, '');
+                const dotIdx = raw.indexOf('.');
+                let next = raw;
+                if (dotIdx !== -1) {
+                  const intPart = raw.slice(0, dotIdx).replace(/\./g, '');
+                  const fracPart = raw.slice(dotIdx + 1).replace(/\./g, '').slice(0, 2);
+                  next = `${intPart}.${fracPart}`;
+                }
+                onChangeBet(next);
+              }}
+              inputMode="decimal"
+              className="ml-2 h-full w-full bg-transparent text-[16px] font-bold tabular-nums outline-none"
+              style={{ color: 'rgba(255,255,255,0.96)' }}
+            />
+          </div>
+
+          <div className="mt-2 grid grid-cols-4 gap-1.5">
+            {QUICK.map((q) => (
+              <button
+                key={q.label}
+                type="button"
+                onClick={() => {
+                  sfxClick();
+                  const v = parseUsd(betInput) ?? 0n;
+                  onChangeBet(centsToInput(q.op(v)));
+                }}
+                className="h-8 rounded-md border text-[11px] font-bold transition-colors"
+                style={{
+                  borderColor: 'rgba(255,255,255,0.08)',
+                  background: '#1a1e24',
+                  color: 'rgba(255,255,255,0.65)',
+                }}
+              >
+                {q.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => {
+                sfxClick();
+                const cap = balanceCC < MAX_BET_CC ? balanceCC : MAX_BET_CC;
+                onChangeBet(centsToInput(cap));
+              }}
+              className="h-8 rounded-md border text-[11px] font-bold transition-colors"
+              style={{
+                borderColor: 'rgba(255,255,255,0.08)',
+                background: '#1a1e24',
+                color: 'rgba(255,255,255,0.65)',
+              }}
+            >
+              MAX
+            </button>
+          </div>
         </div>
-      )}
-    </Card>
+
+        {/* CTA */}
+        <button
+          type="button"
+          disabled={!canCreate}
+          onClick={() => { sfxClick(); onCreate(); }}
+          className="h-12 rounded-lg text-[13px] font-bold uppercase tracking-widest transition-colors disabled:cursor-not-allowed"
+          style={{
+            background: canCreate ? '#10b981' : '#1f242b',
+            color: canCreate ? '#06241b' : 'rgba(255,255,255,0.36)',
+            border: canCreate ? 'none' : '1px solid rgba(255,255,255,0.06)',
+          }}
+        >
+          {ctaLabel}
+        </button>
+
+        <p className="text-center text-[10px]" style={{ color: 'rgba(255,255,255,0.36)' }}>
+          %50/50 · Kazanan toplam potu alır · 5% house edge
+        </p>
+      </div>
+    </section>
   );
 }
 
-function SideButton({
-  side,
-  active,
-  onClick,
-}: {
-  side: CoinflipSide;
-  active: boolean;
-  onClick: () => void;
-}) {
-  const color = sideColor(side);
+function SideButton({ side, active, onClick }: { side: CoinflipSide; active: boolean; onClick: () => void }) {
+  const isT = side === 'T';
+  const coinSrc = isT ? '/scenes/coinflip-coin-t.png' : '/scenes/coinflip-coin-ct.png';
+  const accent = isT ? '#fbbf24' : '#38bdf8';
+  const accentRgb = isT ? '251,191,36' : '56,189,248';
   return (
     <button
       type="button"
       onClick={onClick}
-      className="group flex h-16 flex-col items-center justify-center gap-1 rounded-[--radius-md] border transition"
+      className="relative flex items-center justify-center gap-2 overflow-hidden rounded-lg border-2 px-3 py-3 transition-all"
       style={{
-        backgroundColor: active ? `${color}22` : 'var(--color-surface-tertiary)',
-        borderColor: active ? color : 'var(--color-separator)',
-        boxShadow: active ? `0 0 0 1px ${color} inset` : 'none',
+        borderColor: active ? accent : 'rgba(255,255,255,0.08)',
+        background: active
+          ? `linear-gradient(135deg, rgba(${accentRgb},0.18) 0%, rgba(${accentRgb},0.04) 100%)`
+          : '#0f1217',
+        transform: active ? 'scale(1.02)' : undefined,
       }}
-      aria-pressed={active}
-      aria-label={sideName(side)}
     >
-      <span
-        className="text-[20px] font-extrabold tracking-tight"
-        style={{ color: active ? color : 'var(--color-label-primary)' }}
-      >
-        {sideLabel(side)}
-      </span>
-      <span className="text-[10px] uppercase tracking-wider text-[color:var(--color-label-tertiary)]">
-        {sideName(side)}
-      </span>
+      <div className="relative h-10 w-10 shrink-0">
+        <Image src={coinSrc} alt="" aria-hidden fill sizes="40px" className="object-contain" />
+      </div>
+      <div className="text-left">
+        <div className="text-[14px] font-bold" style={{ color: active ? accent : 'rgba(255,255,255,0.92)' }}>
+          {side}
+        </div>
+        <div className="text-[10px] uppercase tracking-widest" style={{ color: 'rgba(255,255,255,0.4)' }}>
+          {isT ? 'Turuncu' : 'Mavi'}
+        </div>
+      </div>
     </button>
   );
-}
-
-function parsePositiveBigInt(s: string): bigint | null {
-  const t = s.trim();
-  if (!/^\d+$/.test(t)) return null;
-  try {
-    return BigInt(t);
-  } catch {
-    return null;
-  }
 }

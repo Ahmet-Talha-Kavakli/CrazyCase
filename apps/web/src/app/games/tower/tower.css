@@ -1,0 +1,654 @@
+/* ============================================================
+   Tower — vertical climb layout
+   ============================================================ */
+
+.tower-page {
+  --tower-radius: 18px;
+  width: 100%;
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 0 20px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--color-label-primary);
+}
+/* ----- Hero ------------------------------------------ */
+.tower-hero {
+  position: relative;
+  display: flex;
+  min-height: 200px;
+  align-items: flex-end;
+  overflow: hidden;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: #13161c;
+  padding: 24px 28px;
+  margin-top: 10px;
+}
+.tower-hero__bg {
+  object-fit: cover;
+  object-position: right center;
+  opacity: 0.55;
+}
+.tower-hero__veil {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(90deg,
+    rgba(11, 13, 18, 0.96) 0%,
+    rgba(11, 13, 18, 0.82) 35%,
+    rgba(11, 13, 18, 0.45) 65%,
+    rgba(11, 13, 18, 0.2) 100%);
+}
+.tower-hero__content {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tower-hero__badge {
+  display: inline-flex;
+  width: fit-content;
+  align-items: center;
+  gap: 8px;
+  border-radius: 9999px;
+  border: 1px solid rgba(16, 185, 129, 0.5);
+  background: rgba(16, 185, 129, 0.10);
+  color: #34d399;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  padding: 3px 12px;
+}
+.tower-hero__title {
+  margin: 0;
+  font-family: var(--font-sora), system-ui, sans-serif;
+  font-size: 56px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  color: rgba(255, 255, 255, 0.96);
+  text-transform: uppercase;
+}
+.tower-hero__sub {
+  max-width: 460px;
+  margin: 0;
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.65);
+}
+
+.tower-page__body {
+  display: grid;
+  grid-template-columns: 320px minmax(0, 1fr);
+  gap: 22px;
+  align-items: start;
+}
+@media (max-width: 880px) {
+  .tower-page__body {
+    grid-template-columns: 1fr;
+  }
+}
+.tower-page__sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+/* ----- Board shell ------------------------------------- */
+.tower-page__board {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tower-board-shell {
+  /* Dark obsidian chamber with a warm amber spotlight behind the tower —
+     reads as "torch-lit underground temple". Amber stones glow against
+     the black, matching CrazyCase's overall dark identity. */
+  background:
+    radial-gradient(ellipse 55% 95% at 50% 50%, rgba(16, 185, 129, 0.08) 0%, transparent 65%),
+    radial-gradient(ellipse 80% 35% at 50% 0%, rgba(16, 185, 129, 0.05) 0%, transparent 70%),
+    linear-gradient(180deg, #131822 0%, #0c0f15 100%);
+  border-radius: var(--tower-radius);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  padding: 22px 22px 26px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-shadow:
+    0 30px 70px -40px rgba(0, 0, 0, 0.9),
+    inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  position: relative;
+  overflow: hidden;
+}
+.tower-board-shell::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--tower-radius);
+  background:
+    radial-gradient(ellipse 90% 70% at 50% 0%, rgba(255, 255, 255, 0.04), transparent 60%),
+    radial-gradient(ellipse 60% 40% at 50% 100%, rgba(0, 0, 0, 0.4), transparent 65%);
+  pointer-events: none;
+}
+/* Subtle vertical masonry grain on the dark surface */
+.tower-board-shell::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image:
+    repeating-linear-gradient(
+      0deg,
+      transparent 0px,
+      transparent 14px,
+      rgba(255, 255, 255, 0.018) 14px,
+      rgba(255, 255, 255, 0.018) 15px
+    );
+  pointer-events: none;
+  opacity: 0.6;
+  mask-image: radial-gradient(ellipse 80% 100% at 50% 50%, rgba(0, 0, 0, 0.9), transparent 95%);
+  -webkit-mask-image: radial-gradient(ellipse 80% 100% at 50% 50%, rgba(0, 0, 0, 0.9), transparent 95%);
+}
+
+/* Sidebar stat cards (Kat / Kazanç) — sit above the bet panel */
+.tower-sidebar-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.tower-sidebar-stats > div {
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 14px;
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  position: relative;
+  overflow: hidden;
+}
+.tower-sidebar-stats > div::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.035) 0%, transparent 70%);
+  pointer-events: none;
+}
+.tower-sidebar-stats__label {
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.45);
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  font-weight: 700;
+}
+.tower-sidebar-stats__row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.tower-sidebar-stats__value {
+  font-family: var(--font-sora), system-ui, sans-serif;
+  font-size: 30px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  line-height: 1;
+  color: #fff;
+}
+.tower-sidebar-stats__value--accent {
+  color: #10b981;
+}
+.tower-sidebar-stats__next {
+  font-family: var(--font-sora), system-ui, sans-serif;
+  font-size: 16px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: rgba(16, 185, 129, 0.75);
+  letter-spacing: 0;
+}
+
+/* ----- Tower board (rows) -----------------------------
+   Tile-to-tile gap = 0 within a row so adjacent bricks share an edge
+   (proper masonry feel). Rows have a 2px gap, just enough to see the
+   step separation without losing the stacked-bricks illusion. */
+.tower-board {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  max-width: 440px;
+  margin: 0 auto;
+  position: relative;
+  z-index: 1;
+}
+.tower-board[data-shake='true'] {
+  animation: towerShake 0.5s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+@keyframes towerShake {
+  10%, 90% { transform: translate3d(-1px, 0, 0); }
+  20%, 80% { transform: translate3d(2px, 0, 0); }
+  30%, 50%, 70% { transform: translate3d(-4px, 0, 0); }
+  40%, 60% { transform: translate3d(4px, 0, 0); }
+}
+
+.tower-row {
+  display: grid;
+  gap: 0;
+  align-items: center;
+  padding: 0;
+  border-radius: 10px;
+  transition: background 200ms ease, box-shadow 200ms ease;
+  padding-right: 64px;
+  position: relative;
+}
+.tower-row[data-active='true'] {
+  box-shadow:
+    0 0 0 1px rgba(16, 185, 129, 0.4) inset;
+}
+.tower-row__mult {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  font-family: var(--font-sora), system-ui, sans-serif;
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.55);
+  width: 58px;
+  padding: 5px 8px;
+  border-radius: 999px;
+  text-align: center;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transition: color 200ms ease, background 200ms ease, border-color 200ms ease;
+}
+.tower-row__mult[data-active='true'] {
+  color: #10b981;
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(16, 185, 129, 0.4);
+}
+
+/* ----- Tiles -----------------------------------------
+   Bricks share edges. Outer corners (first/last in row) round, inner ones
+   stay square so the row reads as a single course of masonry. */
+.tower-tile {
+  appearance: none;
+  border: none;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  position: relative;
+  cursor: pointer;
+  border-radius: 0;
+  overflow: hidden;
+  transition: transform 120ms ease, filter 200ms ease;
+  outline: none;
+  width: 100%;
+  /* Fixed-height bricks. Width comes from `1fr` distribution across the row,
+     so changing difficulty changes the number of tiles per row but not the
+     tower's total height — the 8-row stack always fits the same space. */
+  height: 76px;
+  min-width: 0;
+}
+/* Subtle inner divider between adjacent bricks (lighter for dark bg) */
+.tower-tile + .tower-tile::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 6%;
+  bottom: 6%;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.06);
+  pointer-events: none;
+  z-index: 2;
+}
+.tower-row > .tower-tile:first-of-type {
+  border-top-left-radius: 8px;
+  border-bottom-left-radius: 8px;
+}
+.tower-row > .tower-tile:nth-last-of-type(1) {
+  border-top-right-radius: 8px;
+  border-bottom-right-radius: 8px;
+}
+.tower-tile:focus-visible {
+  outline: 2px solid #10b981;
+  outline-offset: 2px;
+}
+.tower-tile:disabled {
+  cursor: default;
+}
+.tower-tile[data-active='true'][data-visual='idle']:hover {
+  transform: translateY(-2px) scale(1.04);
+  filter: brightness(1.15);
+}
+.tower-tile[data-active='true'][data-visual='idle']:active {
+  transform: translateY(0) scale(0.97);
+}
+.tower-tile[data-visual='idle'] {
+  filter: brightness(1);
+}
+.tower-tile[data-visual='closed'] {
+  filter: brightness(0.55) saturate(0.5);
+}
+.tower-tile[data-visual='cleared'] {
+  filter: brightness(0.45) saturate(0.4);
+  opacity: 0.7;
+}
+
+.tower-tile__art {
+  display: block;
+  width: auto;
+  height: 100%;
+  margin: 0 auto;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+.tower-tile__art--reveal {
+  animation: towerReveal 360ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+@keyframes towerReveal {
+  0% { opacity: 0; transform: scale(0.4) rotate(-8deg); }
+  60% { opacity: 1; transform: scale(1.1) rotate(2deg); }
+  100% { opacity: 1; transform: scale(1) rotate(0); }
+}
+.tower-tile[data-visual='safe'] .tower-tile__art--reveal {
+  filter: drop-shadow(0 0 10px rgba(16, 185, 129, 0.45));
+}
+.tower-tile[data-visual='trap'] .tower-tile__art--reveal {
+  animation: towerTrap 600ms ease-out both;
+  filter: drop-shadow(0 0 18px rgba(239, 68, 68, 0.65));
+}
+@keyframes towerTrap {
+  0% { transform: scale(0.3); filter: brightness(2.2) drop-shadow(0 0 22px rgba(239, 68, 68, 0.9)); }
+  50% { transform: scale(1.15); filter: brightness(1.6) drop-shadow(0 0 18px rgba(239, 68, 68, 0.7)); }
+  100% { transform: scale(1); filter: brightness(1) drop-shadow(0 0 14px rgba(239, 68, 68, 0.55)); }
+}
+
+/* ----- Bet panel -------------------------------------- */
+.tower-betpanel {
+  background: var(--color-surface-primary);
+  border-radius: var(--tower-radius);
+  border: 1px solid var(--color-separator);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  box-shadow: 0 8px 24px -16px rgba(15, 23, 42, 0.18);
+}
+.tower-betpanel__modes {
+  display: flex;
+  gap: 4px;
+  background: var(--color-surface-tertiary);
+  padding: 3px;
+  border-radius: 10px;
+}
+.tower-betpanel__tab {
+  flex: 1;
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 7px 0;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-label-secondary);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+.tower-betpanel__tab[data-active='true'] {
+  background: var(--color-surface-primary);
+  color: var(--color-label-primary);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+.tower-betpanel__tab:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.tower-betpanel__group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tower-betpanel__label {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-label-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.tower-betpanel__hint {
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 500;
+  color: var(--color-label-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.tower-betpanel__inputrow {
+  display: flex;
+  align-items: center;
+  background: var(--color-surface-tertiary);
+  border-radius: 12px;
+  border: 1px solid var(--color-separator);
+  padding: 0 14px;
+  height: 48px;
+}
+.tower-betpanel__inputrow input {
+  flex: 1;
+  background: transparent;
+  border: none;
+  outline: none;
+  font-size: 20px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-label-primary);
+  width: 100%;
+}
+.tower-betpanel__ccTag {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--color-label-tertiary);
+  letter-spacing: 0.05em;
+}
+.tower-betpanel__chips {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 6px;
+}
+.tower-betpanel__chips button {
+  appearance: none;
+  background: var(--color-surface-tertiary);
+  border: 1px solid var(--color-separator);
+  border-radius: 8px;
+  padding: 9px 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-label-secondary);
+  cursor: pointer;
+}
+.tower-betpanel__chips button:hover:not(:disabled) {
+  background: var(--color-surface-quaternary);
+}
+.tower-betpanel__chips button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.tower-betpanel__skinSummary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background: var(--color-surface-tertiary);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13px;
+  color: var(--color-label-secondary);
+}
+.tower-betpanel__skinClear {
+  appearance: none;
+  background: transparent;
+  border: 1px solid var(--color-separator);
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+/* Difficulty preset triplet */
+.tower-betpanel__diffPresets {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+.tower-betpanel__diffPresets button {
+  appearance: none;
+  background: var(--color-surface-tertiary);
+  border: 1px solid var(--color-separator);
+  border-radius: 12px;
+  padding: 14px 0;
+  font-weight: 700;
+  color: var(--color-label-secondary);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  transition: background 120ms ease, color 120ms ease;
+}
+.tower-betpanel__diffLabel {
+  font-size: 14px;
+}
+.tower-betpanel__diffMeta {
+  font-size: 10px;
+  opacity: 0.7;
+  letter-spacing: 0.04em;
+  font-weight: 600;
+}
+.tower-betpanel__diffPresets button[data-active='true'] {
+  background: var(--color-accent);
+  color: #fff;
+  border-color: transparent;
+}
+.tower-betpanel__diffPresets button:hover:not(:disabled):not([data-active='true']) {
+  background: var(--color-surface-quaternary);
+}
+.tower-betpanel__diffPresets button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.tower-betpanel__diffLabel {
+  font-size: 13px;
+}
+.tower-betpanel__diffMeta {
+  font-size: 10px;
+  opacity: 0.7;
+  letter-spacing: 0.04em;
+  font-weight: 600;
+}
+
+.tower-betpanel__action {
+  margin-top: 2px;
+}
+.tower-betpanel__btn {
+  width: 100%;
+  appearance: none;
+  border: none;
+  border-radius: 14px;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  font-family: inherit;
+  cursor: pointer;
+  transition: transform 100ms ease, box-shadow 150ms ease, filter 150ms ease;
+  color: #fff;
+}
+.tower-betpanel__btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  filter: saturate(0.5);
+}
+.tower-betpanel__btn:not(:disabled):hover {
+  transform: translateY(-1px);
+}
+.tower-betpanel__btn--start {
+  background: linear-gradient(180deg, var(--color-accent-light, #2dba7c) 0%, var(--color-accent-deep, #1e8a5c) 100%);
+  box-shadow: 0 8px 18px -8px rgba(34, 160, 107, 0.6);
+  font-size: 18px;
+  font-weight: 700;
+}
+.tower-betpanel__btn--cashout {
+  background: linear-gradient(180deg, #facc15 0%, #d97706 100%);
+  box-shadow: 0 8px 18px -8px rgba(217, 119, 6, 0.55);
+  animation: towerCashoutPulse 1.8s ease-in-out infinite;
+}
+@keyframes towerCashoutPulse {
+  0%, 100% { box-shadow: 0 8px 18px -8px rgba(217, 119, 6, 0.55); }
+  50% { box-shadow: 0 10px 30px -6px rgba(250, 204, 21, 0.75); }
+}
+.tower-betpanel__btnTitle {
+  font-size: 18px;
+  font-weight: 700;
+}
+.tower-betpanel__btnAmount {
+  font-size: 13px;
+  font-weight: 600;
+  opacity: 0.92;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ----- History strip ---------------------------------- */
+.tower-recent {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  background: var(--color-surface-primary);
+  border-radius: 12px;
+  border: 1px solid var(--color-separator);
+}
+.tower-recent__label {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--color-label-tertiary);
+  white-space: nowrap;
+}
+.tower-history {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 5px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  flex: 1;
+  min-width: 0;
+}
+.tower-history__chip {
+  border: 1px solid;
+  border-radius: 999px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 22px;
+  min-width: 38px;
+}

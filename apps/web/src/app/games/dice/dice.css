@@ -1,0 +1,542 @@
+/* ============================================================
+   Dice — 6-sided 3D dice, single-guess, Mines-style dark theme
+   ============================================================ */
+
+.dice-page {
+  --dice-radius: 18px;
+  --dice-accent: #10b981;
+  --dice-accent-soft: rgba(16, 185, 129, 0.12);
+  --dice-accent-border: rgba(16, 185, 129, 0.4);
+  --dice-loss: #f87171;
+  --dice-loss-soft: rgba(244, 63, 94, 0.12);
+  --dice-loss-border: rgba(244, 63, 94, 0.32);
+
+  width: 100%;
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 14px 20px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  color: rgba(255, 255, 255, 0.92);
+}
+
+/* ----- Hero ------------------------------------------ */
+.dice-hero {
+  position: relative;
+  display: flex;
+  min-height: 200px;
+  align-items: flex-end;
+  overflow: hidden;
+  border-radius: var(--dice-radius);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: #13161c;
+  padding: 24px 28px;
+}
+.dice-hero__bg {
+  object-fit: cover;
+  object-position: right center;
+  opacity: 0.55;
+}
+.dice-hero__veil {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(90deg,
+    rgba(11, 13, 18, 0.96) 0%,
+    rgba(11, 13, 18, 0.82) 35%,
+    rgba(11, 13, 18, 0.45) 65%,
+    rgba(11, 13, 18, 0.2) 100%);
+}
+.dice-hero__content {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dice-hero__badge {
+  display: inline-flex;
+  width: fit-content;
+  align-items: center;
+  gap: 8px;
+  border-radius: 9999px;
+  border: 1px solid var(--dice-accent-border);
+  background: var(--dice-accent-soft);
+  color: #34d399;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  padding: 3px 12px;
+}
+.dice-hero__title {
+  margin: 0;
+  font-family: var(--font-sora), system-ui, sans-serif;
+  font-size: 56px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  color: rgba(255, 255, 255, 0.96);
+  text-transform: uppercase;
+}
+.dice-hero__sub {
+  max-width: 460px;
+  margin: 0;
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.65);
+}
+.dice-hero__mute {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  z-index: 1;
+  display: inline-flex;
+  height: 36px;
+  width: 36px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(0, 0, 0, 0.4);
+  color: rgba(255, 255, 255, 0.75);
+  cursor: pointer;
+  transition: border-color 150ms;
+}
+.dice-hero__mute:hover {
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+/* ----- Layout ----------------------------------------- */
+.dice-page__body {
+  display: grid;
+  grid-template-columns: 360px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+@media (max-width: 920px) {
+  .dice-page__body {
+    grid-template-columns: 1fr;
+  }
+}
+.dice-page__sidebar {
+  min-width: 0;
+}
+.dice-page__board {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* ----- Board shell ----------------------------------- */
+.dice-board-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  padding: 24px 24px 28px;
+  border-radius: var(--dice-radius);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background:
+    radial-gradient(ellipse 55% 95% at 50% 50%, rgba(16, 185, 129, 0.08) 0%, transparent 65%),
+    linear-gradient(180deg, #131822 0%, #0c0f15 100%);
+  min-height: 480px;
+  overflow: hidden;
+}
+
+.dice-board-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  width: 100%;
+  max-width: 540px;
+}
+.dice-board-stats > div {
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 12px;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  text-align: center;
+}
+.dice-board-stats__label {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: rgba(255, 255, 255, 0.4);
+}
+.dice-board-stats__value {
+  font-family: var(--font-sora), system-ui, sans-serif;
+  font-size: 22px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.96);
+  line-height: 1;
+}
+.dice-board-stats__value--accent {
+  color: var(--dice-accent);
+}
+
+/* ----- 3D cube container ----------------------------- */
+.dice-board-cube {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px 0;
+  min-height: 280px;
+}
+
+/* ----- Result banner --------------------------------- */
+.dice-board-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 18px;
+  border-radius: 10px;
+  border: 1px solid;
+  font-weight: 700;
+  font-size: 14px;
+  letter-spacing: 0.02em;
+}
+.dice-board-banner[data-won='true'] {
+  background: var(--dice-accent-soft);
+  border-color: var(--dice-accent-border);
+  color: #34d399;
+}
+.dice-board-banner[data-won='false'] {
+  background: var(--dice-loss-soft);
+  border-color: var(--dice-loss-border);
+  color: var(--dice-loss);
+}
+.dice-board-banner__label {
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  font-size: 12px;
+}
+.dice-board-banner__amount {
+  font-variant-numeric: tabular-nums;
+  font-size: 14px;
+}
+.dice-board-banner__skin {
+  width: 32px;
+  height: 32px;
+  object-fit: contain;
+  margin-right: 4px;
+}
+
+/* ----- Recent / history ------------------------------ */
+.dice-recent {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: #131822;
+}
+.dice-recent__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: rgba(255, 255, 255, 0.5);
+  white-space: nowrap;
+}
+.dice-history {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+.dice-history__chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.dice-history__chip[data-won='true'] {
+  background: var(--dice-accent-soft);
+  border-color: var(--dice-accent-border);
+  color: #34d399;
+}
+.dice-history__chip[data-won='false'] {
+  background: var(--dice-loss-soft);
+  border-color: var(--dice-loss-border);
+  color: var(--dice-loss);
+}
+
+/* ----- Bet panel ------------------------------------- */
+.dice-betpanel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 18px 18px;
+  border-radius: var(--dice-radius);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: #131822;
+}
+.dice-betpanel__modes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  background: #0f1217;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 10px;
+}
+.dice-betpanel__tab {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: rgba(255, 255, 255, 0.5);
+  padding: 8px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background 150ms, color 150ms;
+}
+.dice-betpanel__tab[data-active='true'] {
+  background: rgba(16, 185, 129, 0.18);
+  color: var(--dice-accent);
+}
+.dice-betpanel__tab:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.dice-betpanel__group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dice-betpanel__labelRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+.dice-betpanel__label {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: rgba(255, 255, 255, 0.45);
+}
+.dice-betpanel__balance,
+.dice-betpanel__multHint {
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, 0.5);
+}
+.dice-betpanel__balanceVal,
+.dice-betpanel__multHintVal {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.dice-betpanel__inputrow {
+  display: flex;
+  align-items: center;
+  height: 44px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: #0f1217;
+}
+.dice-betpanel__inputrow input {
+  flex: 1;
+  background: transparent;
+  border: 0;
+  outline: 0;
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.96);
+}
+.dice-betpanel__ccTag {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--dice-accent);
+  margin-right: 8px;
+}
+.dice-betpanel__chips {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 4px;
+}
+.dice-betpanel__chips button {
+  appearance: none;
+  height: 30px;
+  border-radius: 7px;
+  background: #1a1e24;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.6);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 150ms;
+}
+.dice-betpanel__chips button:hover {
+  border-color: rgba(255, 255, 255, 0.18);
+}
+.dice-betpanel__chips button:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+.dice-betpanel__skin {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: #0f1217;
+}
+.dice-betpanel__skinValue {
+  font-size: 13px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.85);
+}
+.dice-betpanel__skinClear {
+  appearance: none;
+  border: 0;
+  background: rgba(244, 63, 94, 0.12);
+  color: var(--dice-loss);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 6px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+/* Guess grid: 6 dice faces */
+.dice-betpanel__guessGrid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+.dice-betpanel__guess {
+  appearance: none;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 6px 6px;
+  border-radius: 12px;
+  background: #0f1217;
+  border: 1.5px solid rgba(255, 255, 255, 0.06);
+  cursor: pointer;
+  overflow: hidden;
+  transition: border-color 150ms, transform 150ms;
+}
+.dice-betpanel__guess:hover {
+  border-color: rgba(255, 255, 255, 0.18);
+  transform: translateY(-1px);
+}
+.dice-betpanel__guess[data-active='true'] {
+  border-color: var(--dice-accent);
+  background: var(--dice-accent-soft);
+  transform: translateY(-1px);
+}
+.dice-betpanel__guess:disabled {
+  cursor: not-allowed;
+  opacity: 0.7;
+  transform: none;
+}
+.dice-betpanel__guessFace {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: 8px;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+.dice-betpanel__guessFace img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.dice-betpanel__guessNum {
+  font-family: var(--font-sora), system-ui, sans-serif;
+  font-size: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.85);
+  line-height: 1;
+}
+.dice-betpanel__guess[data-active='true'] .dice-betpanel__guessNum {
+  color: var(--dice-accent);
+}
+
+/* CTA */
+.dice-betpanel__cta {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  height: 56px;
+  border-radius: 12px;
+  border: 0;
+  background: var(--dice-accent);
+  color: #06241b;
+  font-family: inherit;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+  transition: filter 150ms, transform 100ms;
+  padding: 8px 12px;
+}
+.dice-betpanel__cta:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+.dice-betpanel__cta:active:not(:disabled) {
+  transform: scale(0.985);
+}
+.dice-betpanel__cta:disabled {
+  background: #1f242b;
+  color: rgba(255, 255, 255, 0.36);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  cursor: not-allowed;
+}
+.dice-betpanel__cta[data-phase='rolling'] {
+  background: #1f242b;
+  color: rgba(255, 255, 255, 0.5);
+}
+.dice-betpanel__ctaTitle {
+  font-size: 15px;
+  line-height: 1;
+}
+.dice-betpanel__ctaSub {
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  opacity: 0.85;
+  font-variant-numeric: tabular-nums;
+}

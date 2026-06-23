@@ -1,42 +1,53 @@
-import type { CC } from '@crazycase/core';
+import type { CC } from './deps';
 
 /**
- * Mines is single-player. The layout (which tiles hide mines) is deterministic
- * from the PF seed at the moment the round is opened. The reveal order is the
- * client's choice — but every reveal is verified against the precomputed layout.
- *
- * The engine consumes a *finalised* round (player has either busted on a mine
- * or chosen to cash out) and produces the canonical Outcome.
+ * Supported grid sizes (n×n). Mines historically uses 5×5, but we expose three
+ * tile counts so the player can pick their tempo: smaller grids resolve
+ * faster, larger grids hold longer streaks.
  */
+export const MINES_GRID_SIZES = [3, 5, 7] as const;
+export type MinesGridSize = (typeof MINES_GRID_SIZES)[number];
+
+/** Default grid the page opens on. */
+export const MINES_DEFAULT_GRID_SIZE: MinesGridSize = 5;
+
+/** At least one mine — otherwise the round is risk-free. */
+export const MINES_MIN_MINES = 1;
+/** 0.99 → 1% house edge applied to the base fair multiplier. */
+export const MINES_HOUSE_EDGE = 0.99;
+/** Default mine count when the user opens the game (matches Stake's default). */
+export const MINES_DEFAULT_MINES = 3;
+
+/** Total tile count for a grid size. */
+export function tileCount(gridSize: MinesGridSize): number {
+  return gridSize * gridSize;
+}
+
+/** Max mines a grid can host — at least one safe tile must remain. */
+export function maxMinesFor(gridSize: MinesGridSize): number {
+  return tileCount(gridSize) - 1;
+}
+
 export interface MinesInput {
   /** Wager in CC. */
   betCC: CC;
-  /** Number of mines hidden in the 5x5 grid. 1 ≤ mineCount ≤ 24. */
+  /** Grid dimension (n×n). One of `MINES_GRID_SIZES`. */
+  gridSize: MinesGridSize;
+  /** Number of hidden mines in the round (1..n²-1). */
   mineCount: number;
   /**
-   * Ordered list of tile indices (0..24) the player chose to reveal, in the order
-   * they chose them. Must be unique. The engine walks this list to determine
-   * whether the round busted and, if not, how many safe reveals were achieved.
+   * Ordered list of tile indices the player chose to reveal, in click order.
+   * The engine walks this list, stopping at the first mine if any.
    */
   revealOrder?: number[];
-  /**
-   * If `true`, the engine treats the run as a manual cashout *after* `revealOrder`
-   * (paying out at the multiplier for that safe count). If `false` or omitted,
-   * the engine reads `revealOrder` literally — a mine inside causes a bust, an
-   * all-safe sequence with no cashout pays 0.
-   */
+  /** True if the player pressed Cashout. */
   cashedOut?: boolean;
 }
 
 export interface MinesResult {
-  /** Tile indices (0..24) that contained mines for this round. Length = mineCount. */
   mines: number[];
-  /** The reveal sequence the player committed to (may include the bust tile). */
   revealed: number[];
-  /** True if the player clicked a mine tile. */
   busted: boolean;
-  /** Cashout / final multiplier (1.00 if 0 safe reveals or busted). */
   finalMultiplier: number;
-  /** Payout in CC (0 on bust). */
   payoutCC: CC;
 }

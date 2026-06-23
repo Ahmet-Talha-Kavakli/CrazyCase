@@ -1,241 +1,241 @@
 'use client';
 
-import { Coins, Users } from 'lucide-react';
-import type { RouletteColor } from '@crazycase/game-roulette';
-import { Card } from '@/components/ui/card';
-import { Heading, Text } from '@/components/ui/typography';
-import { Badge } from '@/components/ui/badge';
-import { Avatar } from '@/components/ui/avatar';
+import { useMemo } from 'react';
 import { cn } from '@crazycase/ui/lib/cn';
+import type { RouletteColor } from '@crazycase/game-roulette';
 import { formatCC } from '@/lib/format';
+
+export interface LiveBettorBet {
+  color: RouletteColor;
+  betCC: string;
+  payoutCC: string;
+  mode: 'cc' | 'skin';
+  skinCount: number;
+}
 
 export interface LiveBettor {
   playerId: string;
   username: string;
-  betsByColor: { red: string; black: string; green: string };
-  totalBet: string;
-  totalPayout: string;
-  settled: boolean;
+  bets: LiveBettorBet[];
+  totalBetCC: string;
+  totalPayoutCC: string;
+  level?: number;
 }
 
 interface Props {
   bettors: LiveBettor[];
   myPlayerId: string | null;
-  /** When settled, this is the colour that won so we can highlight winning bets. */
   winningColor: RouletteColor | null;
-  className?: string;
+  isRoundActive: boolean;
+  totalPotCC: bigint;
 }
 
-export function LiveBettorsPanel({ bettors, myPlayerId, winningColor, className }: Props) {
-  const sorted = [...bettors].sort((a, b) => {
-    if (a.settled && b.settled) {
-      return BigInt(b.totalPayout) > BigInt(a.totalPayout) ? 1 : -1;
+const MAX_PER_COLUMN = 20;
+
+const COLOR_META: Record<RouletteColor, { bg: string; label: string; symbol: string }> = {
+  red:   { bg: '#dc2626', label: 'KIRMIZI', symbol: 'R' },
+  green: { bg: '#10b981', label: 'YEŞİL',   symbol: '★' },
+  black: { bg: '#1f2937', label: 'SİYAH',   symbol: 'B' },
+};
+
+export function LiveBettors({ bettors, myPlayerId, winningColor, isRoundActive, totalPotCC }: Props) {
+  // Renk başına bet listesini ayır
+  const byColor: Record<RouletteColor, { bettor: LiveBettor; bet: LiveBettorBet }[]> = useMemo(() => {
+    const out: Record<RouletteColor, { bettor: LiveBettor; bet: LiveBettorBet }[]> = {
+      red: [], green: [], black: [],
+    };
+    for (const b of bettors) {
+      for (const cb of b.bets) {
+        out[cb.color].push({ bettor: b, bet: cb });
+      }
     }
-    return BigInt(b.totalBet) > BigInt(a.totalBet) ? 1 : -1;
-  });
+    // Her renkte: önce ben, sonra en yüksek bahis
+    for (const c of ['red', 'green', 'black'] as const) {
+      out[c].sort((a, b) => {
+        const aMe = a.bettor.playerId === myPlayerId ? 1 : 0;
+        const bMe = b.bettor.playerId === myPlayerId ? 1 : 0;
+        if (aMe !== bMe) return bMe - aMe; // me first
+        return BigInt(b.bet.betCC) > BigInt(a.bet.betCC) ? 1 : -1;
+      });
+    }
+    return out;
+  }, [bettors, myPlayerId]);
 
-  const totalCC = bettors.reduce((sum, b) => sum + BigInt(b.totalBet), 0n);
-  const winnersCount =
-    winningColor === null
-      ? 0
-      : bettors.filter((b) => BigInt(b.betsByColor[winningColor]) > 0n).length;
-
-  return (
-    <Card variant="solid" padding="none" radius="lg" className={cn('flex flex-col overflow-hidden', className)}>
-      <div className="flex items-center justify-between gap-2 border-b border-[color:var(--color-separator)] px-4 py-3">
-        <div className="flex items-center gap-2">
-          <Users className="h-4 w-4 text-[color:var(--color-label-secondary)]" aria-hidden />
-          <Heading level="headline" as="h3">
-            Bahis yapanlar
-          </Heading>
-        </div>
-        <div className="flex items-center gap-1.5">
-          {winningColor !== null && winnersCount > 0 && (
-            <Badge size="xs" tone="accent" className="tabular-nums">
-              {winnersCount} kazanan
-            </Badge>
-          )}
-          <Badge size="xs" tone="neutral" className="tabular-nums">
-            {bettors.length}
-          </Badge>
-        </div>
-      </div>
-
-      <div className="flex items-center justify-between gap-2 border-b border-[color:var(--color-separator)] bg-[color:var(--color-surface-tertiary)]/50 px-4 py-2">
-        <div className="flex items-center gap-1.5">
-          <Coins className="h-3.5 w-3.5 text-[color:var(--color-accent)]" aria-hidden />
-          <Text variant="caption" as="span" className="uppercase tracking-wider">
-            Toplam pot
-          </Text>
-        </div>
-        <span className="text-[14px] font-semibold tabular-nums text-[color:var(--color-label-primary)]">
-          {formatCC(totalCC)} CC
-        </span>
-      </div>
-
-      <ul className="flex-1 overflow-y-auto" style={{ scrollbarWidth: 'thin' }}>
-        {sorted.length === 0 ? (
-          <li className="flex h-full min-h-[180px] items-center justify-center px-4 py-6 text-center">
-            <Text variant="footnote">
-              Bekleyen bahis yok. Bahis penceresi açılınca buraya gelecek.
-            </Text>
-          </li>
-        ) : (
-          sorted.map((bettor) => (
-            <BettorRow
-              key={bettor.playerId}
-              bettor={bettor}
-              isMe={bettor.playerId === myPlayerId}
-              winningColor={winningColor}
-            />
-          ))
-        )}
-      </ul>
-    </Card>
-  );
-}
-
-function BettorRow({
-  bettor,
-  isMe,
-  winningColor,
-}: {
-  bettor: LiveBettor;
-  isMe: boolean;
-  winningColor: RouletteColor | null;
-}) {
-  const total = BigInt(bettor.totalBet);
-  const payout = BigInt(bettor.totalPayout);
-  const net = payout - total;
-  const won = bettor.settled && payout > 0n;
-  const lost = bettor.settled && payout === 0n;
+  const totalBettorsCount = bettors.length;
 
   return (
-    <li
-      className={cn(
-        'flex items-center gap-3 border-b border-[color:var(--color-separator)] px-3 py-2.5 transition-colors',
-        won && 'bg-[color:var(--color-system-green)]/5',
-        lost && 'bg-[color:var(--color-system-red)]/4',
-        isMe && 'bg-[color:var(--color-accent)]/8',
-      )}
+    <div
+      className="relative overflow-hidden rounded-[14px] border"
+      style={{
+        background: 'var(--color-surface-primary)',
+        borderColor: 'var(--color-border-default)',
+      }}
     >
-      <Avatar
-        seed={bettor.playerId}
-        name={bettor.username}
-        size={32}
-        ring={won ? 'success' : isMe ? 'accent' : 'none'}
+      {/* Üst kenar accent */}
+      <div
+        className="absolute left-4 right-4 top-0 h-[2px]"
+        style={{ background: 'var(--color-accent)' }}
       />
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1.5">
-          <Text
-            variant="callout"
-            as="span"
-            className={cn(
-              'truncate font-medium',
-              isMe ? 'text-[color:var(--color-accent)]' : 'text-[color:var(--color-label-primary)]',
-            )}
-          >
-            {bettor.username}
-          </Text>
-          {isMe && (
-            <Badge size="xs" tone="accent">
-              Sen
-            </Badge>
-          )}
-        </div>
-        <ColorChips bets={bettor.betsByColor} winningColor={winningColor} />
-      </div>
-      <div className="shrink-0 text-right">
-        <div className="text-[12px] font-semibold tabular-nums text-[color:var(--color-label-primary)]">
-          {formatCC(total)} CC
-        </div>
-        {bettor.settled ? (
-          won ? (
-            <div className="text-[11px] tabular-nums text-[color:var(--color-system-green)]">
-              +{formatCC(net)} CC
-            </div>
-          ) : (
-            <div className="text-[11px] tabular-nums text-[color:var(--color-system-red)]">
-              −{formatCC(total)} CC
-            </div>
-          )
-        ) : (
-          <div className="flex h-2 w-2 items-center justify-end">
-            <div className="h-1.5 w-1.5 animate-pulse rounded-full bg-[color:var(--color-accent)]" />
-          </div>
-        )}
-      </div>
-    </li>
-  );
-}
 
-function ColorChips({
-  bets,
-  winningColor,
-}: {
-  bets: { red: string; black: string; green: string };
-  winningColor: RouletteColor | null;
-}) {
-  const entries: { color: RouletteColor; amount: bigint }[] = (
-    [
-      { color: 'red', amount: BigInt(bets.red) },
-      { color: 'green', amount: BigInt(bets.green) },
-      { color: 'black', amount: BigInt(bets.black) },
-    ] as { color: RouletteColor; amount: bigint }[]
-  ).filter((e) => e.amount > 0n);
-
-  if (entries.length === 0) {
-    return (
-      <Text variant="caption" as="span">
-        bahis yok
-      </Text>
-    );
-  }
-
-  return (
-    <div className="mt-0.5 flex flex-wrap items-center gap-1">
-      {entries.map(({ color, amount }) => {
-        const isWinner = winningColor === color;
-        return (
-          <span
-            key={color}
-            className="inline-flex h-4 items-center gap-1 rounded-full px-1.5 text-[10px] font-semibold tabular-nums"
-            style={{
-              background: CHIP_COLOR[color].bg,
-              color: CHIP_COLOR[color].text,
-              outline: isWinner ? `1px solid ${CHIP_COLOR[color].outline}` : 'none',
-            }}
-          >
+      {/* Header */}
+      <div
+        className="flex items-center justify-between px-[18px] py-[14px]"
+        style={{ borderBottom: '1px solid var(--color-border-subtle)' }}
+      >
+        <div
+          className="flex items-center gap-[22px] text-[12px] tabular-nums"
+          style={{ color: 'var(--color-label-secondary)' }}
+        >
+          <span className="flex items-center gap-2">
             <span
-              className="h-1.5 w-1.5 rounded-full"
-              style={{ background: CHIP_COLOR[color].dot }}
-              aria-hidden
+              className="inline-block size-[6px] rounded-full"
+              style={{
+                background: isRoundActive ? 'var(--color-win)' : 'var(--color-label-tertiary)',
+                boxShadow: isRoundActive ? '0 0 0 4px rgba(34,160,107,0.20)' : 'none',
+                animation: isRoundActive ? 'crash-pulse 1.6s infinite' : 'none',
+              }}
             />
-            {formatCC(amount)}
+            <span>
+              <b style={{ color: 'var(--color-label-primary)', fontWeight: 700 }}>{totalBettorsCount}</b> oyuncu
+            </span>
           </span>
-        );
-      })}
+          <span>
+            Toplam pot: <b style={{ color: 'var(--color-label-primary)', fontWeight: 700 }}>{formatCC(totalPotCC)}</b>
+          </span>
+        </div>
+      </div>
+
+      {/* 3 sütun */}
+      <div className="grid grid-cols-3 gap-0">
+        {(['red', 'green', 'black'] as const).map((c) => (
+          <ColorColumn
+            key={c}
+            color={c}
+            entries={byColor[c]}
+            myPlayerId={myPlayerId}
+            isWinner={winningColor === c}
+            isAnyWinnerKnown={winningColor !== null}
+          />
+        ))}
+      </div>
     </div>
   );
 }
 
-const CHIP_COLOR: Record<RouletteColor, { bg: string; text: string; dot: string; outline: string }> = {
-  red: {
-    bg: 'color-mix(in oklab, var(--color-system-red) 18%, transparent)',
-    text: 'var(--color-system-red)',
-    dot: 'var(--color-system-red)',
-    outline: 'var(--color-system-red)',
-  },
-  black: {
-    bg: 'color-mix(in oklab, var(--color-label-primary) 14%, transparent)',
-    text: 'var(--color-label-primary)',
-    dot: 'var(--color-label-primary)',
-    outline: 'var(--color-label-primary)',
-  },
-  green: {
-    bg: 'color-mix(in oklab, var(--color-system-green) 18%, transparent)',
-    text: 'var(--color-system-green)',
-    dot: 'var(--color-system-green)',
-    outline: 'var(--color-system-green)',
-  },
-};
+function ColorColumn({
+  color, entries, myPlayerId, isWinner, isAnyWinnerKnown,
+}: {
+  color: RouletteColor;
+  entries: { bettor: LiveBettor; bet: LiveBettorBet }[];
+  myPlayerId: string | null;
+  isWinner: boolean;
+  isAnyWinnerKnown: boolean;
+}) {
+  const meta = COLOR_META[color];
+  const totalCC = entries.reduce((s, e) => s + BigInt(e.bet.betCC), 0n);
+  return (
+    <div
+      className="border-l first:border-l-0"
+      style={{
+        borderColor: 'var(--color-border-subtle)',
+        opacity: isAnyWinnerKnown && !isWinner ? 0.55 : 1,
+        transition: 'opacity 250ms',
+      }}
+    >
+      {/* Renk başlığı */}
+      <div
+        className="flex items-center justify-between px-3 py-2"
+        style={{
+          background: isWinner ? `${meta.bg}1f` : 'var(--color-surface-tertiary)',
+          borderBottom: '1px solid var(--color-border-subtle)',
+        }}
+      >
+        <div className="flex items-center gap-2">
+          <span
+            className="grid size-[20px] place-items-center rounded-[5px] text-[10px] font-bold"
+            style={{ background: meta.bg, color: '#fff' }}
+          >
+            {meta.symbol}
+          </span>
+          <span className="text-[10px] font-bold uppercase" style={{ letterSpacing: '0.08em', color: 'var(--color-label-primary)' }}>
+            {meta.label}
+          </span>
+        </div>
+        <div className="text-right">
+          <div className="text-[10px] font-bold tabular-nums" style={{ color: 'var(--color-label-secondary)' }}>
+            {entries.length}
+          </div>
+          <div className="text-[9px] tabular-nums" style={{ color: 'var(--color-label-tertiary)' }}>
+            {formatCC(totalCC)}
+          </div>
+        </div>
+      </div>
+
+      {/* Liste */}
+      {entries.length === 0 ? (
+        <div className="px-3 py-6 text-center text-[10px]" style={{ color: 'var(--color-label-tertiary)' }}>
+          henüz bahis yok
+        </div>
+      ) : (
+        <ul className="max-h-[340px] overflow-y-auto" style={{ scrollbarWidth: 'thin' }}>
+          {entries.slice(0, MAX_PER_COLUMN).map(({ bettor, bet }) => {
+            const isMe = bettor.playerId === myPlayerId;
+            const won = isWinner;
+            const lost = isAnyWinnerKnown && !isWinner;
+            const initial = bettor.username.charAt(0).toUpperCase();
+            const betCC = BigInt(bet.betCC);
+            const payoutCC = BigInt(bet.payoutCC);
+            const net = payoutCC - betCC;
+            return (
+              <li
+                key={`${bettor.playerId}:${bet.color}`}
+                className={cn('flex items-center justify-between px-3 py-[7px] text-[11px]')}
+                style={{
+                  borderBottom: '1px solid var(--color-border-subtle)',
+                  background: isMe ? 'var(--color-accent-soft)' : 'transparent',
+                }}
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span
+                    className="grid size-[20px] shrink-0 place-items-center rounded-full border-[1.5px] text-[10px] font-bold"
+                    style={{
+                      background: 'var(--color-surface-primary)',
+                      borderColor: meta.bg,
+                      color: meta.bg,
+                    }}
+                  >
+                    {initial}
+                  </span>
+                  <span
+                    className="truncate font-semibold"
+                    style={{ color: 'var(--color-label-primary)' }}
+                  >
+                    {bettor.username}
+                    {isMe && <span className="ml-1 text-[8px] uppercase opacity-70">(sen)</span>}
+                  </span>
+                  {bet.mode === 'skin' && bet.skinCount > 0 && (
+                    <span
+                      className="rounded-[3px] px-1 text-[8px] font-bold"
+                      style={{ background: 'rgba(136,71,255,0.12)', color: 'var(--color-rarity-restricted)' }}
+                    >
+                      {bet.skinCount}s
+                    </span>
+                  )}
+                </div>
+                <div className="shrink-0 text-right tabular-nums">
+                  {won && payoutCC > 0n ? (
+                    <span className="font-bold" style={{ color: 'var(--color-win)' }}>+{formatCC(net)}</span>
+                  ) : lost ? (
+                    <span className="line-through" style={{ color: 'var(--color-loss)', opacity: 0.7 }}>−{formatCC(betCC)}</span>
+                  ) : (
+                    <span className="font-bold" style={{ color: 'var(--color-label-primary)' }}>{formatCC(betCC)}</span>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}

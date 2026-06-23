@@ -3,7 +3,7 @@
 import { Card } from '@/components/ui/card';
 import { Heading, Text } from '@/components/ui/typography';
 import { Badge } from '@/components/ui/badge';
-import { formatCC, rarityColor, rarityLabel } from '@/lib/format';
+import { formatUsd, rarityColor, rarityLabel } from '@/lib/format';
 import type { ActivityEntry } from '@/lib/profile-derived';
 
 interface Props {
@@ -62,7 +62,7 @@ export function ActivityFeed({ entries }: Props) {
                     }
                   >
                     {entry.netCC > 0n ? '+' : ''}
-                    {formatCC(entry.netCC)} CC
+                    {formatUsd(entry.netCC)}
                   </Text>
                 </div>
               </li>

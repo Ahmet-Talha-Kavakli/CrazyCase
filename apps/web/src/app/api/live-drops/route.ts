@@ -8,6 +8,8 @@ export async function GET(request: Request) {
   const limit = Math.min(60, Math.max(1, Number(url.searchParams.get('limit') ?? '30')));
   const since = Number(url.searchParams.get('since') ?? '0');
   const winsOnly = url.searchParams.get('winsOnly') !== 'false';
-  const drops = recentDrops({ limit, since, winsOnly });
+  const game = url.searchParams.get('game');
+  const all = recentDrops({ limit: limit * 4, since, winsOnly });
+  const drops = (game ? all.filter((d) => d.gameType === game) : all).slice(0, limit);
   return NextResponse.json({ drops });
 }

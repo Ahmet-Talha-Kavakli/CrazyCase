@@ -1,55 +1,61 @@
-import type { CC } from '@crazycase/core';
+import type { CC } from './deps';
 
 /**
- * Tower — the vertical Mines variant (Stake / Roobet style).
+ * Classic vertical tower. Each row has `width` tiles, exactly one of which is
+ * a trap. Player walks bottom → top, one row per step. Hitting the trap ends
+ * the round with payout 0. Cashing out locks the current cumulative multiplier.
  *
- * The board is a vertical grid of `rows × cols`. Each row independently hides
- * `minesPerRow` mines among `cols` tiles (the rest are safe). The player starts
- * at the bottom row and ascends one row at a time, picking exactly one tile per
- * row. Hitting a safe tile advances them (and increases their multiplier);
- * hitting a mine busts the round.
- *
- * Like Mines, the engine is stateless: the layout is deterministic from the PF
- * seed material, and `computeOutcome` reconciles a finalised reveal sequence
- * against it.
+ * Three difficulties — same row count, different row width:
+ *   easy   → 4 tiles per row, 1 trap  (chance 3/4 per row)
+ *   medium → 3 tiles per row, 1 trap  (chance 2/3 per row)
+ *   hard   → 2 tiles per row, 1 trap  (chance 1/2 per row)
  */
+export type TowerDifficulty = 'easy' | 'medium' | 'hard';
 
-export type TowerDifficulty = 'easy' | 'medium' | 'hard' | 'master';
+export const TOWER_DIFFICULTIES: readonly TowerDifficulty[] = ['easy', 'medium', 'hard'] as const;
+
+export interface TowerDifficultyConfig {
+  /** Tiles per row (the player picks one). */
+  width: number;
+  /** Traps per row. Always 1 in the classic format. */
+  traps: number;
+}
+
+export const TOWER_DIFFICULTY_CONFIG: Record<TowerDifficulty, TowerDifficultyConfig> = {
+  easy: { width: 4, traps: 1 },
+  medium: { width: 3, traps: 1 },
+  hard: { width: 2, traps: 1 },
+};
+
+/** Number of rows in the tower. Same for every difficulty. */
+export const TOWER_HEIGHT = 8;
+
+/** 0.99 → 1% house edge applied to each row's fair multiplier. */
+export const TOWER_HOUSE_EDGE = 0.99;
+
+export const TOWER_DEFAULT_DIFFICULTY: TowerDifficulty = 'medium';
 
 export interface TowerInput {
-  /** Wager in CC. */
   betCC: CC;
-  /** Difficulty key — selects rows/cols/minesPerRow via TOWER_DIFFICULTY_CONFIG. */
   difficulty: TowerDifficulty;
   /**
-   * Ordered list of column indices the player picked, one per row from the
-   * BOTTOM upward. May be partial (still climbing) or complete (top reached).
-   * Each entry is in [0, cols). The engine walks the list against the layout
-   * to determine the bust point or the final safe level.
+   * Per-row picks in ascending row order (0 = bottom). Index inside [0..width).
+   * Engine walks the list, stops at the first trap if any.
    */
-  revealOrder?: number[];
-  /**
-   * If `true`, the engine treats the run as a manual cashout *after* the
-   * recorded `revealOrder` (paying out at the multiplier for that level). If
-   * `false`/omitted the engine reads `revealOrder` literally — a mine hit
-   * causes a bust, an all-safe sequence with no cashout pays 0.
-   */
+  picks?: number[];
+  /** True if the player pressed Cashout. */
   cashedOut?: boolean;
 }
 
 export interface TowerResult {
-  /**
-   * Mine column indices per row, bottom row first. `layout[r]` is the sorted
-   * list of column indices hiding mines on row `r`. Length = rows; inner length
-   * = minesPerRow.
-   */
-  layout: number[][];
-  /** The reveal sequence the player committed to (may include the bust pick). */
-  revealed: number[];
-  /** True if the player picked a mine column on some row. */
+  /** Trap column for each row, length = TOWER_HEIGHT. */
+  traps: number[];
+  /** Picks the player made before settling, length 0..TOWER_HEIGHT. */
+  picks: number[];
+  /** True if a pick landed on a trap. */
   busted: boolean;
-  /** Cashout / final multiplier (1.00 at level 0 or on bust). */
+  /** Floored multiplier applied to the payout (0 if busted). */
   finalMultiplier: number;
-  /** Payout in CC (0 on bust). */
+  /** Payout in CC. */
   payoutCC: CC;
 }

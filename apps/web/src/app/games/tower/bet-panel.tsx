@@ -1,312 +1,266 @@
 'use client';
 
-import { Coins, Layers, RotateCcw, Sparkles, TrendingUp } from 'lucide-react';
+import { useMemo } from 'react';
+import { formatUsd } from '@/lib/format';
 import {
   TOWER_DIFFICULTIES,
-  TOWER_DIFFICULTY_CONFIG,
   type TowerDifficulty,
 } from '@crazycase/game-tower';
-import { Button } from '@/components/ui/button';
-import { cn } from '@crazycase/ui/lib/cn';
-import { formatCC } from '@/lib/format';
 
-export type TowerPhase = 'idle' | 'running' | 'busted' | 'cashed';
+export type BetMode = 'cc' | 'skin';
+
+export type PanelPhase =
+  | 'idle'
+  | 'placing'
+  | 'running'
+  | 'cashing-out'
+  | 'settled-win'
+  | 'settled-bust';
 
 interface Props {
-  phase: TowerPhase;
+  mode: BetMode;
+  onChangeMode: (mode: BetMode) => void;
+
   betInput: string;
+  onChangeBetInput: (value: string) => void;
+  balanceCC: bigint;
+
   difficulty: TowerDifficulty;
-  onBetChange: (v: string) => void;
-  onDifficultyChange: (d: TowerDifficulty) => void;
+  onChangeDifficulty: (d: TowerDifficulty) => void;
+
+  phase: PanelPhase;
+  safeRows: number;
+  currentMultiplier: number;
+  potentialPayoutCC: bigint;
+
   onStart: () => void;
   onCashout: () => void;
-  onReset: () => void;
-  balance: bigint;
-  potentialPayoutCC: bigint;
-  currentMultiplier: number;
-  canCashout: boolean;
-  sessionReady: boolean;
+
+  selectedSkinCount: number;
+  selectedSkinValueCC: bigint;
+  onClearSkins: () => void;
 }
 
-const BET_PRESETS = ['/2', '×2', 'max'] as const;
+const QUICK_BET_PRESETS: { cents: bigint; label: string }[] = [
+  { cents: 100n, label: '+$1' },
+  { cents: 1_000n, label: '+$10' },
+  { cents: 10_000n, label: '+$100' },
+];
+const MIN_BET = 10n;
 
-const DIFFICULTY_META: Record<
-  TowerDifficulty,
-  { label: string; description: string; accent: string; risk: 1 | 2 | 3 | 4 }
-> = {
-  easy: {
-    label: 'Kolay',
-    description: '4 sütun · 1 mayın',
-    accent: 'var(--color-system-green)',
-    risk: 1,
-  },
-  medium: {
-    label: 'Orta',
-    description: '3 sütun · 1 mayın',
-    accent: 'var(--color-system-yellow)',
-    risk: 2,
-  },
-  hard: {
-    label: 'Zor',
-    description: '2 sütun · 1 mayın',
-    accent: 'var(--color-system-orange)',
-    risk: 3,
-  },
-  master: {
-    label: 'Usta',
-    description: '3 sütun · 2 mayın',
-    accent: 'var(--color-system-red)',
-    risk: 4,
-  },
+const DIFFICULTY_LABEL: Record<TowerDifficulty, string> = {
+  easy: 'Kolay',
+  medium: 'Orta',
+  hard: 'Zor',
 };
 
-export function BetPanel({
-  phase,
+export function TowerBetPanel({
+  mode,
+  onChangeMode,
   betInput,
+  onChangeBetInput,
+  balanceCC,
   difficulty,
-  onBetChange,
-  onDifficultyChange,
+  onChangeDifficulty,
+  phase,
+  safeRows,
+  currentMultiplier,
+  potentialPayoutCC,
   onStart,
   onCashout,
-  onReset,
-  balance,
-  potentialPayoutCC,
-  currentMultiplier,
-  canCashout,
-  sessionReady,
+  selectedSkinCount,
+  selectedSkinValueCC,
+  onClearSkins,
 }: Props) {
-  const disabledInputs = phase === 'running';
+  const isLocked =
+    phase === 'placing' ||
+    phase === 'running' ||
+    phase === 'cashing-out' ||
+    phase === 'settled-win' ||
+    phase === 'settled-bust';
 
-  const onBetPreset = (preset: (typeof BET_PRESETS)[number]) => {
-    const current = parsePositiveBigInt(betInput) ?? 0n;
-    if (preset === '/2') {
-      onBetChange((current === 0n ? 100n : current / 2n).toString());
-    } else if (preset === '×2') {
-      const candidate = current === 0n ? 100n : current * 2n;
-      onBetChange((candidate > balance ? balance : candidate).toString());
-    } else if (preset === 'max') {
-      onBetChange(balance.toString());
-    }
+  const parsedBet = useMemo<bigint>(() => {
+    if (mode === 'skin') return selectedSkinValueCC;
+    return parseUsdInput(betInput) ?? 0n;
+  }, [betInput, mode, selectedSkinValueCC]);
+
+  const canStart =
+    phase === 'idle' &&
+    (mode === 'cc'
+      ? parsedBet >= MIN_BET && parsedBet <= balanceCC
+      : selectedSkinCount > 0 && selectedSkinValueCC >= MIN_BET);
+  const canCashout = phase === 'running' && safeRows > 0;
+
+  const handleBetEdit = (raw: string) => {
+    if (isLocked) return;
+    // Allow digits + single decimal point, up to 2 decimal places
+    const cleaned = raw.replace(/[^0-9.]/g, '');
+    const parts = cleaned.split('.');
+    const safe = parts.length > 1 ? `${parts[0]}.${parts.slice(1).join('').slice(0, 2)}` : cleaned;
+    onChangeBetInput(safe);
+  };
+  const handleMultiply = (factor: number) => {
+    if (isLocked || mode !== 'cc') return;
+    const current = parsedBet === 0n ? MIN_BET : parsedBet;
+    const next =
+      factor < 1 ? current / BigInt(Math.round(1 / factor)) : current * BigInt(factor);
+    onChangeBetInput(centsToUsdInput(next < MIN_BET ? MIN_BET : next));
+  };
+  const handleMax = () => {
+    if (isLocked || mode !== 'cc') return;
+    const MAX_BET_CENTS = 100_000n; // $1,000
+    const cap = balanceCC < MAX_BET_CENTS ? balanceCC : MAX_BET_CENTS;
+    onChangeBetInput(cap < MIN_BET ? '0.00' : centsToUsdInput(cap));
+  };
+  const handleAdd = (preset: bigint) => {
+    if (isLocked || mode !== 'cc') return;
+    onChangeBetInput(centsToUsdInput(parsedBet + preset));
   };
 
   return (
-    <div className="grid grid-cols-1 gap-4 border-t border-[color:var(--color-separator)] bg-[color:var(--color-surface-tertiary)] p-4 md:grid-cols-[1fr_1.4fr_auto]">
-      <BetField
-        label="Bahis"
-        icon={<Coins className="h-4 w-4" aria-hidden />}
-        value={betInput}
-        onChange={onBetChange}
-        suffix="CC"
-        disabled={disabledInputs}
-        presets={[...BET_PRESETS]}
-        onPreset={onBetPreset as (p: string) => void}
-      />
+    <div className="tower-betpanel">
+      <div className="tower-betpanel__modes" role="tablist">
+        <button
+          role="tab"
+          type="button"
+          aria-selected={mode === 'cc'}
+          disabled={isLocked}
+          onClick={() => onChangeMode('cc')}
+          className="tower-betpanel__tab"
+          data-active={mode === 'cc'}
+        >
+          USD
+        </button>
+        <button
+          role="tab"
+          type="button"
+          aria-selected={mode === 'skin'}
+          disabled={isLocked}
+          onClick={() => onChangeMode('skin')}
+          className="tower-betpanel__tab"
+          data-active={mode === 'skin'}
+        >
+          Skin
+        </button>
+      </div>
 
-      <DifficultyField
-        difficulty={difficulty}
-        onChange={onDifficultyChange}
-        disabled={disabledInputs}
-      />
-
-      <div className="md:self-end">
-        {phase === 'idle' && (
-          <Button
-            size="xl"
-            fullWidth
-            onClick={onStart}
-            disabled={!sessionReady}
-            leftIcon={<Sparkles className="h-4 w-4" aria-hidden />}
-          >
-            {sessionReady ? 'Bahsi yerleştir' : 'Yükleniyor…'}
-          </Button>
-        )}
-        {phase === 'running' && (
-          <Button
-            size="xl"
-            fullWidth
-            variant="danger"
-            onClick={onCashout}
-            disabled={!canCashout}
-            leftIcon={<TrendingUp className="h-4 w-4" aria-hidden />}
-          >
-            <span className="flex items-baseline gap-2 truncate">
-              <span>Çekil</span>
-              <span className="text-[15px] font-normal opacity-90 tabular-nums">
-                {canCashout
-                  ? `${formatCC(potentialPayoutCC)} CC · ${currentMultiplier.toFixed(2)}×`
-                  : 'Bir kare aç'}
-              </span>
+      {mode === 'cc' ? (
+        <div className="tower-betpanel__group">
+          <label className="tower-betpanel__label">
+            Bahis
+            <span className="tower-betpanel__hint">{formatUsd(balanceCC)}</span>
+          </label>
+          <div className="tower-betpanel__inputrow">
+            <input
+              type="text"
+              inputMode="decimal"
+              value={betInput}
+              onChange={(e) => handleBetEdit(e.target.value)}
+              disabled={isLocked}
+              placeholder="0.00"
+              aria-label="Bahis miktarı"
+            />
+            <span className="tower-betpanel__ccTag">$</span>
+          </div>
+          <div className="tower-betpanel__chips">
+            <button type="button" disabled={isLocked} onClick={() => handleMultiply(0.5)}>½</button>
+            <button type="button" disabled={isLocked} onClick={() => handleMultiply(2)}>2×</button>
+            {QUICK_BET_PRESETS.map((p) => (
+              <button key={p.label} type="button" disabled={isLocked} onClick={() => handleAdd(p.cents)}>
+                {p.label}
+              </button>
+            ))}
+            <button type="button" disabled={isLocked} onClick={handleMax}>MAX</button>
+          </div>
+        </div>
+      ) : (
+        <div className="tower-betpanel__group">
+          <div className="tower-betpanel__skinSummary">
+            <span>
+              {selectedSkinCount === 0
+                ? 'Envanterden skin seç'
+                : `${selectedSkinCount} skin · ${formatUsd(selectedSkinValueCC)}`}
             </span>
-          </Button>
-        )}
-        {(phase === 'busted' || phase === 'cashed') && (
-          <Button
-            size="xl"
-            fullWidth
-            variant={phase === 'cashed' ? 'primary' : 'secondary'}
-            onClick={onReset}
-            leftIcon={<RotateCcw className="h-4 w-4" aria-hidden />}
-          >
-            Yeni round
-          </Button>
-        )}
-      </div>
-    </div>
-  );
-}
+            <button
+              type="button"
+              disabled={isLocked || selectedSkinCount === 0}
+              onClick={onClearSkins}
+              className="tower-betpanel__skinClear"
+            >
+              Temizle
+            </button>
+          </div>
+        </div>
+      )}
 
-function BetField({
-  label,
-  icon,
-  value,
-  onChange,
-  suffix,
-  disabled,
-  presets,
-  onPreset,
-}: {
-  label: string;
-  icon: React.ReactNode;
-  value: string;
-  onChange: (v: string) => void;
-  suffix: string;
-  disabled: boolean;
-  presets: string[];
-  onPreset: (p: string) => void;
-}) {
-  return (
-    <div className="space-y-2">
-      <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[color:var(--color-label-tertiary)]">
-        <span className="text-[color:var(--color-label-secondary)]">{icon}</span>
-        {label}
-      </div>
-      <div className="flex items-center gap-2 rounded-[--radius-md] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-primary)] px-3 py-2.5">
-        <input
-          type="text"
-          inputMode="numeric"
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          disabled={disabled}
-          className="min-w-0 flex-1 bg-transparent text-[17px] font-semibold tabular-nums outline-none disabled:opacity-50"
-        />
-        <span className="text-[12px] text-[color:var(--color-label-tertiary)]">{suffix}</span>
-      </div>
-      <div className="flex gap-1">
-        {presets.map((p) => (
-          <button
-            key={p}
-            type="button"
-            onClick={() => onPreset(p)}
-            disabled={disabled}
-            className={cn(
-              'rounded-[--radius-sm] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-tertiary)] px-2.5 py-1 text-[11px] font-medium tabular-nums text-[color:var(--color-label-secondary)] transition',
-              'hover:border-[color:var(--color-accent)] hover:text-[color:var(--color-label-primary)] disabled:opacity-40 disabled:hover:border-[color:var(--color-separator)] disabled:hover:text-[color:var(--color-label-secondary)]',
-            )}
-          >
-            {p}
-          </button>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function DifficultyField({
-  difficulty,
-  onChange,
-  disabled,
-}: {
-  difficulty: TowerDifficulty;
-  onChange: (d: TowerDifficulty) => void;
-  disabled: boolean;
-}) {
-  return (
-    <div className="space-y-2">
-      <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[color:var(--color-label-tertiary)]">
-        <Layers className="h-4 w-4 text-[color:var(--color-label-secondary)]" aria-hidden />
-        Zorluk
-      </div>
-      <div className="grid grid-cols-4 gap-1.5">
-        {TOWER_DIFFICULTIES.map((d) => {
-          const cfg = TOWER_DIFFICULTY_CONFIG[d];
-          const meta = DIFFICULTY_META[d];
-          const active = difficulty === d;
-          return (
+      <div className="tower-betpanel__group">
+        <label className="tower-betpanel__label">Zorluk</label>
+        <div className="tower-betpanel__diffPresets">
+          {TOWER_DIFFICULTIES.map((d) => (
             <button
               key={d}
               type="button"
-              onClick={() => onChange(d)}
-              disabled={disabled}
-              aria-pressed={active}
-              className={cn(
-                'group relative flex flex-col items-center justify-center gap-0.5 rounded-[--radius-md] border px-2 py-2 transition',
-                active
-                  ? 'bg-[color:var(--color-surface-primary)] shadow-[0_8px_24px_-12px_var(--color-accent)]'
-                  : 'border-[color:var(--color-separator)] bg-[color:var(--color-surface-secondary)] hover:border-[color:var(--color-accent)]/60',
-                'disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-[color:var(--color-separator)]',
-              )}
-              style={
-                active
-                  ? {
-                      borderColor: meta.accent,
-                      boxShadow: `inset 0 0 0 1px ${meta.accent}66, 0 8px 24px -12px ${meta.accent}`,
-                    }
-                  : undefined
-              }
+              disabled={isLocked}
+              data-active={difficulty === d}
+              onClick={() => onChangeDifficulty(d)}
             >
-              <span
-                className="text-[12px] font-semibold"
-                style={{ color: active ? meta.accent : 'var(--color-label-primary)' }}
-              >
-                {meta.label}
-              </span>
-              <span className="text-[9px] tabular-nums text-[color:var(--color-label-tertiary)]">
-                {cfg.cols}c · {cfg.minesPerRow}m
-              </span>
-              <RiskMeter level={meta.risk} accent={meta.accent} muted={!active} />
+              <span className="tower-betpanel__diffLabel">{DIFFICULTY_LABEL[d]}</span>
             </button>
-          );
-        })}
+          ))}
+        </div>
+      </div>
+
+      <div className="tower-betpanel__action">
+        {canCashout || phase === 'cashing-out' ? (
+          <button
+            type="button"
+            className="tower-betpanel__btn tower-betpanel__btn--cashout"
+            onClick={onCashout}
+            disabled={phase === 'cashing-out'}
+          >
+            <span className="tower-betpanel__btnTitle">Çek</span>
+            <span className="tower-betpanel__btnAmount">
+              {formatUsd(potentialPayoutCC)} · {currentMultiplier.toFixed(2)}×
+            </span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="tower-betpanel__btn tower-betpanel__btn--start"
+            onClick={() => {
+              // eslint-disable-next-line no-console
+              console.log('[tower] Oyna clicked', { canStart, phase, parsedBet: parsedBet.toString(), balanceCC: balanceCC.toString() });
+              onStart();
+            }}
+            disabled={!canStart}
+          >
+            Oyna
+          </button>
+        )}
       </div>
     </div>
   );
 }
 
-function RiskMeter({
-  level,
-  accent,
-  muted,
-}: {
-  level: 1 | 2 | 3 | 4;
-  accent: string;
-  muted: boolean;
-}) {
-  return (
-    <div className="mt-1 flex gap-0.5">
-      {[1, 2, 3, 4].map((i) => (
-        <span
-          key={i}
-          className="h-1 w-2 rounded-full"
-          style={{
-            backgroundColor:
-              i <= level
-                ? muted
-                  ? `${accent}66`
-                  : accent
-                : 'var(--color-separator)',
-          }}
-        />
-      ))}
-    </div>
-  );
-}
-
-function parsePositiveBigInt(s: string): bigint | null {
-  const t = s.trim();
-  if (!/^\d+$/.test(t)) return null;
+/** Kullanıcı USD inputu ("1.50") → cent bigint (150n). */
+function parseUsdInput(s: string): bigint | null {
+  const t = s.trim().replace(/,/g, '').replace(/^\$/, '');
+  if (t === '') return null;
+  if (!/^\d+(?:\.\d{0,2})?$/.test(t)) return null;
+  const [whole, frac = ''] = t.split('.');
+  const fracPadded = (frac + '00').slice(0, 2);
   try {
-    return BigInt(t);
+    const v = BigInt(whole ?? '0') * 100n + BigInt(fracPadded);
+    return v >= 0n ? v : null;
   } catch {
     return null;
   }
+}
+
+/** Cent bigint → input string "1.50" (no $ prefix). */
+function centsToUsdInput(cents: bigint): string {
+  const abs = cents < 0n ? -cents : cents;
+  const whole = abs / 100n;
+  const rem = abs % 100n;
+  return `${whole.toString()}.${rem.toString().padStart(2, '0')}`;
 }

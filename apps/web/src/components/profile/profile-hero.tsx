@@ -8,7 +8,7 @@ import { Badge } from '@/components/ui/badge';
 import { Heading, Text } from '@/components/ui/typography';
 import { Button } from '@/components/ui/button';
 import { useProfile } from '@/lib/profile';
-import { formatCC } from '@/lib/format';
+import { formatUsd } from '@/lib/format';
 
 interface Props {
   totalWageredCC: bigint;
@@ -104,7 +104,7 @@ export function ProfileHero({ totalWageredCC, netCC, biggestWinCC, level, xpInto
             <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[color:var(--color-label-tertiary)]">
               <span>Sonraki seviyeye</span>
               <span className="font-mono">
-                {formatCC(BigInt(xpIntoLevel))} / {formatCC(BigInt(xpForNextLevel))} CC
+                {xpIntoLevel.toLocaleString('tr-TR')} / {xpForNextLevel.toLocaleString('tr-TR')} XP
               </span>
             </div>
             <div className="h-1.5 w-full overflow-hidden rounded-full bg-[color:var(--color-surface-tertiary)]">
@@ -117,13 +117,13 @@ export function ProfileHero({ totalWageredCC, netCC, biggestWinCC, level, xpInto
         </div>
 
         <div className="grid w-full grid-cols-3 gap-3 md:w-auto md:min-w-[320px]">
-          <SummaryStat label="Toplam bahis" value={`${formatCC(totalWageredCC)} CC`} />
+          <SummaryStat label="Toplam bahis" value={formatUsd(totalWageredCC)} />
           <SummaryStat
             label="Net P/L"
-            value={`${netCC >= 0n ? '+' : ''}${formatCC(netCC)} CC`}
+            value={`${netCC >= 0n ? '+' : ''}${formatUsd(netCC)}`}
             accent={netCC >= 0n ? 'green' : 'red'}
           />
-          <SummaryStat label="En büyük kazanç" value={biggestWinCC > 0n ? `+${formatCC(biggestWinCC)} CC` : '—'} />
+          <SummaryStat label="En büyük kazanç" value={biggestWinCC > 0n ? `+${formatUsd(biggestWinCC)}` : '—'} />
         </div>
       </div>
     </Card>

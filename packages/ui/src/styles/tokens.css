@@ -1,65 +1,124 @@
 /**
- * CrazyCase design tokens — Apple HIG-derived.
+ * CrazyCase design tokens — Dark tema (Obsidian + Emerald).
  *
- * Color palette is built around Apple's system colors. Primary accent is
- * Apple system blue (#0A84FF). Spacing follows Apple's 4pt grid. Radius scale
- * matches Apple component radii (8/12/16/22). Typography uses Sora.
+ * Karakter:
+ *   - Yumuşak siyah zemin (#0b0d10 page, #14171c card)
+ *   - Aynı emerald accent (#22a06b) — dark'ta canlı kalır
+ *   - Sora her yerde
+ *   - Cam kart estetiği, ince üst-iç highlight
+ *   - Ring avatar, soft rgba badge
  *
- * Tailwind v4 @theme syntax — these become utility classes automatically.
+ * Tailwind v4 @theme syntax — bu değişkenler utility class'larına dönüşür.
  */
 
 @theme {
-  /* Color: brand */
-  --color-accent: #0a84ff;
-  --color-accent-hover: #409cff;
-  --color-accent-pressed: #0070e0;
+  /* ---------------------------------------------------------------------
+   * BRAND — Emerald accent (dark-tuned, slightly more luminous so it pops
+   * against deep surfaces without burning)
+   * ------------------------------------------------------------------- */
+  --color-accent: #25b478;            /* primary CTA, focus, selected */
+  --color-accent-hover: #34c98b;
+  --color-accent-pressed: #1e9c66;
+  --color-accent-deep: #1e9c66;       /* gradient deep end */
+  --color-accent-light: #34c98b;      /* gradient light end */
+  --color-accent-soft: rgba(37, 180, 120, 0.14);
+  --color-accent-glow: rgba(37, 180, 120, 0.40);
 
-  /* Color: system (Apple Light) */
-  --color-system-red: #ff3b30;
-  --color-system-orange: #ff9500;
-  --color-system-yellow: #ffcc00;
-  --color-system-green: #34c759;
-  --color-system-mint: #00c7be;
-  --color-system-teal: #30b0c7;
-  --color-system-cyan: #32ade6;
-  --color-system-blue: #007aff;
-  --color-system-indigo: #5856d6;
-  --color-system-purple: #af52de;
-  --color-system-pink: #ff2d55;
+  --gradient-brand: linear-gradient(135deg, #1e9c66 0%, #34c98b 100%);
+  --gradient-brand-soft: linear-gradient(135deg, rgba(30, 156, 102, 0.18) 0%, rgba(52, 201, 139, 0.18) 100%);
 
-  /* Color: neutral grays (Apple Light) */
-  --color-gray-1: #8e8e93;
-  --color-gray-2: #aeaeb2;
-  --color-gray-3: #c7c7cc;
-  --color-gray-4: #d1d1d6;
-  --color-gray-5: #e5e5ea;
-  --color-gray-6: #f2f2f7;
+  /* ---------------------------------------------------------------------
+   * SURFACES — Obsidian dark stack (Linear/Vercel dashboard vibe)
+   * Each step ~3-4% lighter so layers visibly separate.
+   * ------------------------------------------------------------------- */
+  --color-surface-page: #0b0d10;       /* en dış arka plan */
+  --color-surface-primary: #14171c;    /* ana içerik / kart bg */
+  --color-surface-secondary: #181c22;  /* hover / next layer */
+  --color-surface-tertiary: #1f242b;   /* sunken (input, raised state) */
+  --color-surface-quaternary: #262c34; /* high contrast detail */
+  --color-surface-elevated: #1a1e24;   /* nav dock / dropdowns */
+  --color-surface-overlay: rgba(255, 255, 255, 0.04);
+  --color-surface-overlay-hover: rgba(255, 255, 255, 0.07);
 
-  /* Color: surface */
-  --color-surface-primary: #ffffff;
-  --color-surface-secondary: #f2f2f7;
-  --color-surface-tertiary: #ffffff;
-  --color-surface-elevated: rgba(255, 255, 255, 0.8);
+  /* ---------------------------------------------------------------------
+   * TEXT (label) — High-contrast on obsidian
+   * ------------------------------------------------------------------- */
+  --color-label-primary: #f4f6fa;     /* başlıklar, sayılar */
+  --color-label-secondary: #b6bcc8;   /* secondary metinler */
+  --color-label-tertiary: #7e8593;    /* tertiary, label'lar */
+  --color-label-quaternary: #5a606c;
+  --color-label-inverted: #0b0d10;    /* light text on accent buttons */
 
-  /* Color: label */
-  --color-label-primary: rgba(0, 0, 0, 0.85);
-  --color-label-secondary: rgba(60, 60, 67, 0.6);
-  --color-label-tertiary: rgba(60, 60, 67, 0.3);
-  --color-label-quaternary: rgba(60, 60, 67, 0.18);
+  /* ---------------------------------------------------------------------
+   * NEUTRAL GRAYS — dark scale (1=deepest, 9=lightest)
+   * ------------------------------------------------------------------- */
+  --color-gray-1: #0b0d10;
+  --color-gray-2: #14171c;
+  --color-gray-3: #1f242b;
+  --color-gray-4: #2e343d;
+  --color-gray-5: #424954;
+  --color-gray-6: #5a606c;
+  --color-gray-7: #7e8593;
+  --color-gray-8: #b6bcc8;
+  --color-gray-9: #f4f6fa;
 
-  /* Color: separator */
-  --color-separator-opaque: #c6c6c8;
-  --color-separator: rgba(60, 60, 67, 0.36);
+  /* ---------------------------------------------------------------------
+   * BORDERS / SEPARATORS — Subtle on dark, never washes out
+   * ------------------------------------------------------------------- */
+  --color-separator: rgba(255, 255, 255, 0.08);
+  --color-separator-strong: rgba(255, 255, 255, 0.14);
+  --color-border-subtle: rgba(255, 255, 255, 0.06);
+  --color-border-default: rgba(255, 255, 255, 0.10);
+  --color-border-strong: rgba(255, 255, 255, 0.18);
+  --color-line: rgba(255, 255, 255, 0.08);
 
-  /* Radius (Apple component radii) */
-  --radius-xs: 4px;
-  --radius-sm: 8px;
-  --radius-md: 12px;
-  --radius-lg: 16px;
-  --radius-xl: 22px;
-  --radius-full: 9999px;
+  /* ---------------------------------------------------------------------
+   * SEMANTIC — dark-tuned for vibrancy on obsidian
+   * ------------------------------------------------------------------- */
+  --color-win: #25b478;
+  --color-win-soft: rgba(37, 180, 120, 0.16);
+  --color-win-glow: rgba(37, 180, 120, 0.40);
 
-  /* Spacing — 4pt grid */
+  --color-loss: #ef4444;
+  --color-loss-soft: rgba(239, 68, 68, 0.14);
+  --color-loss-glow: rgba(239, 68, 68, 0.40);
+
+  --color-warning: #f59e0b;
+  --color-warning-soft: rgba(245, 158, 11, 0.14);
+
+  --color-info: #3b82f6;
+  --color-info-soft: rgba(59, 130, 246, 0.14);
+
+  /* Lava (game-specific red) — used by /games/lava UI. */
+  --color-lava: #ef4444;
+  --color-lava-soft: rgba(239, 68, 68, 0.16);
+  --color-lava-glow: rgba(239, 68, 68, 0.50);
+  --color-lava-deep: #b91c1c;
+
+  /* ---------------------------------------------------------------------
+   * RARITY (CS skin grades) — same set, both themes
+   * ------------------------------------------------------------------- */
+  --color-rarity-consumer: #6b7373;
+  --color-rarity-industrial: #4b69ff;
+  --color-rarity-milspec: #4b69ff;
+  --color-rarity-restricted: #8847ff;
+  --color-rarity-classified: #d946ef;
+  --color-rarity-covert: #ef4444;
+  --color-rarity-contraband: #d97706;
+  --color-rarity-extraordinary: #b45309;
+
+  --shadow-rarity-consumer:    0 0 16px rgba(107, 115, 115, 0.18);
+  --shadow-rarity-industrial:  0 0 16px rgba(75, 105, 255, 0.20);
+  --shadow-rarity-milspec:     0 0 16px rgba(75, 105, 255, 0.20);
+  --shadow-rarity-restricted:  0 0 18px rgba(136, 71, 255, 0.22);
+  --shadow-rarity-classified:  0 0 18px rgba(217, 70, 239, 0.22);
+  --shadow-rarity-covert:      0 0 20px rgba(239, 68, 68, 0.25);
+  --shadow-rarity-contraband:  0 0 22px rgba(217, 119, 6, 0.28);
+  --shadow-rarity-extraordinary: 0 0 24px rgba(180, 83, 9, 0.30);
+
+  /* ---------------------------------------------------------------------
+   * SPACING — Apple 4pt grid
+   * ------------------------------------------------------------------- */
   --spacing-0: 0;
   --spacing-1: 4px;
   --spacing-2: 8px;
@@ -71,91 +130,110 @@
   --spacing-10: 40px;
   --spacing-12: 48px;
   --spacing-16: 64px;
+  --spacing-20: 80px;
+  --spacing-24: 96px;
 
-  /* Typography */
-  --font-sans: 'Sora', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif;
+  /* ---------------------------------------------------------------------
+   * RADIUS
+   * ------------------------------------------------------------------- */
+  --radius-xs: 4px;
+  --radius-sm: 7px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 22px;
+  --radius-2xl: 28px;
+  --radius-full: 9999px;
+
+  /* ---------------------------------------------------------------------
+   * TYPOGRAPHY — Inter for body/UI, Teko for display headlines (via --font-display
+   *              in `app/layout.tsx`).
+   * ------------------------------------------------------------------- */
+  --font-sans: var(--font-sora), var(--font-inter), -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif;
   --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 
-  /* Apple typography scale */
   --text-display: 56px;
   --text-display--line-height: 64px;
-  --text-display--font-weight: 700;
+  --text-display--font-weight: 800;
+  --text-display--letter-spacing: -0.03em;
 
   --text-title-1: 34px;
   --text-title-1--line-height: 40px;
   --text-title-1--font-weight: 700;
+  --text-title-1--letter-spacing: -0.01em;
 
-  --text-title-2: 28px;
-  --text-title-2--line-height: 34px;
-  --text-title-2--font-weight: 600;
+  --text-title-2: 26px;
+  --text-title-2--line-height: 32px;
+  --text-title-2--font-weight: 700;
 
-  --text-title-3: 22px;
-  --text-title-3--line-height: 28px;
-  --text-title-3--font-weight: 600;
+  --text-title-3: 20px;
+  --text-title-3--line-height: 26px;
+  --text-title-3--font-weight: 700;
 
-  --text-headline: 17px;
+  --text-headline: 16px;
   --text-headline--line-height: 22px;
   --text-headline--font-weight: 600;
 
-  --text-body: 17px;
-  --text-body--line-height: 22px;
+  --text-body: 14px;
+  --text-body--line-height: 20px;
   --text-body--font-weight: 400;
 
-  --text-callout: 16px;
-  --text-callout--line-height: 21px;
+  --text-callout: 13px;
+  --text-callout--line-height: 18px;
+  --text-callout--font-weight: 500;
 
-  --text-subhead: 15px;
-  --text-subhead--line-height: 20px;
+  --text-subhead: 12px;
+  --text-subhead--line-height: 16px;
+  --text-subhead--font-weight: 500;
 
-  --text-footnote: 13px;
-  --text-footnote--line-height: 18px;
+  --text-footnote: 11px;
+  --text-footnote--line-height: 15px;
+  --text-footnote--font-weight: 500;
 
-  --text-caption: 12px;
-  --text-caption--line-height: 16px;
+  --text-caption: 10px;
+  --text-caption--line-height: 14px;
+  --text-caption--font-weight: 600;
 
-  /* Shadow / elevation (Apple-like) */
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04), 0 1px 3px rgba(0, 0, 0, 0.06);
-  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.08), 0 2px 4px rgba(0, 0, 0, 0.04);
-  --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.12), 0 4px 8px rgba(0, 0, 0, 0.06);
-  --shadow-xl: 0 24px 64px rgba(0, 0, 0, 0.16), 0 8px 16px rgba(0, 0, 0, 0.08);
+  /* ---------------------------------------------------------------------
+   * SHADOWS — Dark tema (deep + subtle inner top highlight for "lifted" feel)
+   * ------------------------------------------------------------------- */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.40), 0 0 0 1px rgba(255, 255, 255, 0.02);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.45), 0 1px 2px rgba(0, 0, 0, 0.30);
+  --shadow-lg: 0 12px 28px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.35);
+  --shadow-xl: 0 24px 56px rgba(0, 0, 0, 0.60), 0 4px 12px rgba(0, 0, 0, 0.40);
+  --shadow-glow-accent: 0 6px 20px rgba(37, 180, 120, 0.35);
+  --shadow-glow-win: 0 6px 20px rgba(37, 180, 120, 0.40);
+  --shadow-glow-loss: 0 6px 20px rgba(239, 68, 68, 0.35);
+  --shadow-inset-top: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 
-  /* Motion (Apple spring approximations) */
-  --ease-apple: cubic-bezier(0.4, 0, 0.2, 1);
+  /* ---------------------------------------------------------------------
+   * MOTION
+   * ------------------------------------------------------------------- */
+  --ease-default: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-snappy: cubic-bezier(0.16, 1, 0.3, 1);
   --duration-fast: 150ms;
   --duration-base: 250ms;
   --duration-slow: 400ms;
+  --duration-slower: 600ms;
+
+  /* ---------------------------------------------------------------------
+   * Z-INDEX
+   * ------------------------------------------------------------------- */
+  --z-base: 0;
+  --z-raised: 10;
+  --z-overlay: 100;
+  --z-dropdown: 200;
+  --z-modal: 1000;
+  --z-toast: 2000;
+  --z-tooltip: 3000;
 }
 
-/* Dark mode (Apple Dark) */
-@media (prefers-color-scheme: dark) {
-  @theme {
-    --color-accent: #0a84ff;
-    --color-accent-hover: #409cff;
-    --color-accent-pressed: #0070e0;
+/* Dark mode — force. UA picks correct default form/scrollbar colours. */
+:root {
+  color-scheme: dark;
+}
 
-    --color-gray-1: #8e8e93;
-    --color-gray-2: #636366;
-    --color-gray-3: #48484a;
-    --color-gray-4: #3a3a3c;
-    --color-gray-5: #2c2c2e;
-    --color-gray-6: #1c1c1e;
-
-    --color-surface-primary: #000000;
-    --color-surface-secondary: #1c1c1e;
-    --color-surface-tertiary: #2c2c2e;
-    --color-surface-elevated: rgba(28, 28, 30, 0.8);
-
-    --color-label-primary: rgba(255, 255, 255, 0.95);
-    --color-label-secondary: rgba(235, 235, 245, 0.6);
-    --color-label-tertiary: rgba(235, 235, 245, 0.3);
-    --color-label-quaternary: rgba(235, 235, 245, 0.18);
-
-    --color-separator-opaque: #38383a;
-    --color-separator: rgba(84, 84, 88, 0.65);
-
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4), 0 1px 3px rgba(0, 0, 0, 0.3);
-    --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.5), 0 2px 4px rgba(0, 0, 0, 0.3);
-    --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.6), 0 4px 8px rgba(0, 0, 0, 0.4);
-    --shadow-xl: 0 24px 64px rgba(0, 0, 0, 0.7), 0 8px 16px rgba(0, 0, 0, 0.5);
-  }
+/* Numeric values get tabular-nums for stable column widths */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }

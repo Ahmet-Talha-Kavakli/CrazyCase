@@ -5,7 +5,7 @@ import { ArrowRight, Box, TrendingUp } from 'lucide-react';
 import { Card } from '@/components/ui/card';
 import { Heading, Text } from '@/components/ui/typography';
 import { Badge } from '@/components/ui/badge';
-import { formatCC, ccToUsd } from '@/lib/format';
+import { formatUsd } from '@/lib/format';
 import type { GameStats } from '@/lib/profile-derived';
 
 interface Props {
@@ -58,15 +58,15 @@ export function GameStatsGrid({ byGame }: Props) {
 
                   <div className="grid grid-cols-3 gap-2">
                     <Cell label="Round" value={stats.rounds.toString()} />
-                    <Cell label="Net" value={`${stats.netCC >= 0n ? '+' : ''}${formatCC(stats.netCC)} CC`} accent={stats.netCC >= 0n ? 'green' : 'red'} />
-                    <Cell label="Bahis" value={`${formatCC(stats.wageredCC)} CC`} muted />
+                    <Cell label="Net" value={`${stats.netCC >= 0n ? '+' : ''}${formatUsd(stats.netCC)}`} accent={stats.netCC >= 0n ? 'green' : 'red'} />
+                    <Cell label="Bahis" value={formatUsd(stats.wageredCC)} muted />
                   </div>
 
                   <div className="mt-3 flex items-center justify-between text-[12px]">
                     <Text variant="footnote" as="span">
                       En büyük kazanç:
                       <span className="ml-1 font-medium text-[color:var(--color-label-primary)]">
-                        {stats.biggestWinCC > 0n ? `${formatCC(stats.biggestWinCC)} CC` : '—'}
+                        {stats.biggestWinCC > 0n ? formatUsd(stats.biggestWinCC) : '—'}
                       </span>
                     </Text>
                     {stats.biggestMultiplier > 0 && (
@@ -75,12 +75,6 @@ export function GameStatsGrid({ byGame }: Props) {
                       </Badge>
                     )}
                   </div>
-
-                  {stats.payoutCC > 0n && (
-                    <Text variant="caption" as="div" className="mt-1 tabular-nums">
-                      ≈ {ccToUsd(stats.payoutCC)} kazanç
-                    </Text>
-                  )}
                 </Card>
               </Link>
             </li>

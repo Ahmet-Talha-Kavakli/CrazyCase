@@ -1,224 +1,553 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
-import { Calendar, Check, Clock, Sparkles } from 'lucide-react';
-import { Card } from '@/components/ui/card';
-import { Heading, Text } from '@/components/ui/typography';
-import { Badge } from '@/components/ui/badge';
-import { Skeleton } from '@/components/ui/skeleton';
-import { useProfileSummary } from '@/lib/profile-derived';
-import { useCrashStats } from '@/lib/crash-stats';
+import { useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
+import { ArrowRight, Check, Gift, RefreshCw } from 'lucide-react';
+import { useWallet } from '@/lib/store';
+import { useBattlePass } from '@/lib/battle-pass-store';
 import {
-  activeDailyQuests,
-  activeWeeklyQuests,
-  type QuestDefinition,
-} from '@/lib/quests';
-import { formatCC } from '@/lib/format';
-import { cn } from '@crazycase/ui/lib/cn';
+  WEEKLY_META,
+  dailyResetMs,
+  rewardLabel,
+  useQuests,
+  weeklyResetMs,
+  type QuestInstance,
+  type QuestReward,
+} from '@/lib/quests-store';
 
-export function QuestsView() {
-  const [mounted, setMounted] = useState(false);
-  const [now, setNow] = useState(() => new Date());
-  const summary = useProfileSummary();
-  const crashStats = useCrashStats();
+const COL = {
+  surface:    '#13161c',
+  surface2:   '#0f1217',
+  border:     'rgba(255,255,255,0.06)',
+  textHi:     'rgba(255,255,255,0.96)',
+  text:       'rgba(255,255,255,0.78)',
+  textLo:     'rgba(255,255,255,0.5)',
+  textXLo:    'rgba(255,255,255,0.36)',
+  accent:     '#10b981',
+  accentDim:  'rgba(16,185,129,0.18)',
+  premium:    '#fbbf24',
+  premiumDim: 'rgba(251,191,36,0.18)',
+} as const;
 
-  useEffect(() => {
-    setMounted(true);
-    const id = setInterval(() => setNow(new Date()), 60_000);
-    return () => clearInterval(id);
-  }, []);
+function msToHMS(ms: number): string {
+  if (ms <= 0) return '00:00:00';
+  const s = Math.floor(ms / 1000);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const ss = s % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+}
 
-  const dailies = useMemo(() => activeDailyQuests(now), [now]);
-  const weeklies = useMemo(() => activeWeeklyQuests(now), [now]);
+function msToDH(ms: number): string {
+  if (ms <= 0) return '0g';
+  const totalH = Math.floor(ms / (60 * 60 * 1000));
+  const days = Math.floor(totalH / 24);
+  const hours = totalH % 24;
+  return `${days}g ${hours}s`;
+}
 
-  const progress = useMemo(
-    () => questProgressMap(summary, crashStats),
-    [summary, crashStats],
-  );
+/* ─── Single quest row — flat, no icons, single accent ─────────────── */
 
-  if (!mounted) {
-    return (
-      <div className="space-y-6">
-        <Skeleton className="h-48 w-full" />
-        <Skeleton className="h-48 w-full" />
-      </div>
-    );
-  }
+function QuestRow({
+  quest,
+  tone,
+  onClaim,
+  onReroll,
+  canReroll,
+}: {
+  quest: QuestInstance;
+  tone: 'free' | 'premium';
+  onClaim: () => void;
+  onReroll?: () => void;
+  canReroll?: boolean;
+}) {
+  const toneColor = tone === 'premium' ? COL.premium : COL.accent;
+  const completed = quest.progress >= quest.template.target;
+  const pct = (quest.progress / quest.template.target) * 100;
+  const primaryReward = quest.template.rewards.find((r) => r.kind !== 'xp') ?? quest.template.rewards[0]!;
+  const xpReward = quest.template.rewards.find((r) => r.kind === 'xp');
 
   return (
-    <div className="space-y-8">
-      <QuestSection
-        icon={<Calendar className="h-4 w-4" aria-hidden />}
-        title="Günlük görevler"
-        subtitle="Her gün gece yarısı yenilenir"
-        quests={dailies}
-        progress={progress}
-        countdown={msUntilNextDay(now)}
-      />
-      <QuestSection
-        icon={<Clock className="h-4 w-4" aria-hidden />}
-        title="Haftalık görevler"
-        subtitle="Her Pazartesi 00:00'de yenilenir"
-        quests={weeklies}
-        progress={progress}
-        countdown={msUntilNextMonday(now)}
-      />
+    <div
+      className="grid items-center gap-4 rounded-lg border px-4 py-3.5"
+      style={{
+        gridTemplateColumns: 'minmax(0,1fr) 160px 160px 110px',
+        borderColor: completed && !quest.claimed ? toneColor : COL.border,
+        background: COL.surface,
+      }}
+    >
+      {/* Title + hint */}
+      <div className="min-w-0">
+        <div className="text-[14px] font-semibold leading-tight" style={{
+          color: quest.claimed ? COL.textLo : COL.textHi,
+          textDecoration: quest.claimed ? 'line-through' : 'none',
+        }}>
+          {quest.template.title}
+        </div>
+        <div className="mt-0.5 truncate text-[12px]" style={{ color: COL.textLo }}>
+          {quest.template.hint}
+        </div>
+      </div>
+
+      {/* Progress */}
+      <div className="flex flex-col gap-1">
+        <div className="flex justify-between text-[11px]">
+          <span style={{ color: COL.textLo }}>
+            {quest.progress.toLocaleString('tr-TR')} / {quest.template.target.toLocaleString('tr-TR')}
+          </span>
+          <span className="tabular-nums" style={{ color: COL.textLo }}>
+            %{Math.floor(pct)}
+          </span>
+        </div>
+        <div className="h-1.5 overflow-hidden rounded-full" style={{ background: 'rgba(255,255,255,0.05)' }}>
+          <div className="h-full rounded-full transition-[width] duration-500" style={{
+            width: `${Math.min(100, pct)}%`,
+            background: toneColor,
+          }} />
+        </div>
+      </div>
+
+      {/* Reward — compact text */}
+      <div className="text-right text-[13px] tabular-nums" style={{ color: COL.text }}>
+        <div className="font-semibold" style={{ color: COL.textHi }}>
+          {rewardLabel(primaryReward)}
+        </div>
+        {xpReward !== undefined && (
+          <div className="text-[11px]" style={{ color: COL.textLo }}>
+            {rewardLabel(xpReward)}
+          </div>
+        )}
+      </div>
+
+      {/* Action */}
+      <div className="flex items-center justify-end gap-2">
+        {onReroll !== undefined && !quest.claimed && !completed && (
+          <button
+            type="button"
+            onClick={onReroll}
+            disabled={canReroll !== true}
+            className="inline-flex h-8 w-8 items-center justify-center rounded-md border transition-colors hover:border-white/30 disabled:cursor-not-allowed disabled:opacity-30"
+            style={{ borderColor: COL.border, color: COL.textLo }}
+            title={canReroll === true ? 'Görevi yenile' : 'Yenileme hakkı bitti'}
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+          </button>
+        )}
+        {quest.claimed ? (
+          <span className="inline-flex h-8 items-center gap-1.5 text-[11px] font-semibold" style={{ color: COL.textLo }}>
+            <Check className="h-3.5 w-3.5" style={{ color: COL.accent }} strokeWidth={2.5} />
+            Alındı
+          </span>
+        ) : completed ? (
+          <button
+            type="button"
+            onClick={onClaim}
+            className="h-8 rounded-md px-3 text-[12px] font-semibold transition-colors hover:brightness-110 active:scale-[0.98]"
+            style={{ background: toneColor, color: '#0f172a' }}
+          >
+            Topla
+          </button>
+        ) : quest.template.href !== undefined ? (
+          <Link
+            href={quest.template.href}
+            className="inline-flex h-8 items-center gap-1 rounded-md border px-3 text-[12px] font-medium transition-colors hover:border-white/30"
+            style={{ borderColor: COL.border, color: COL.text }}
+          >
+            Oyna
+            <ArrowRight className="h-3 w-3" />
+          </Link>
+        ) : (
+          <span className="text-[11px]" style={{ color: COL.textXLo }}>
+            —
+          </span>
+        )}
+      </div>
     </div>
   );
 }
 
-function QuestSection({
-  icon,
-  title,
-  subtitle,
-  quests,
-  progress,
-  countdown,
+/* ─── Bonus chest row — slim ─────────────────────────────────────────── */
+
+function DailyChestRow({
+  completedCount,
+  claimed,
+  onClaim,
 }: {
-  icon: React.ReactNode;
-  title: string;
-  subtitle: string;
-  quests: QuestDefinition[];
-  progress: Map<string, number>;
-  countdown: number;
+  completedCount: number;
+  claimed: boolean;
+  onClaim: () => void;
 }) {
+  const ready = completedCount >= 3;
   return (
-    <section>
-      <div className="mb-4 flex items-end justify-between">
-        <div>
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[color:var(--color-accent)]">
-            {icon}
-            {title}
-          </div>
-          <Heading level="title-3" as="h2" className="mt-1">
-            {subtitle}
-          </Heading>
+    <div
+      className="grid items-center gap-4 rounded-lg border px-4 py-3.5"
+      style={{
+        gridTemplateColumns: 'minmax(0,1fr) 160px 160px 110px',
+        borderColor: ready && !claimed ? COL.accent : COL.border,
+        background: ready && !claimed ? COL.accentDim : COL.surface,
+      }}
+    >
+      <div className="min-w-0">
+        <div className="text-[14px] font-semibold" style={{ color: COL.textHi }}>
+          Bonus sandık
         </div>
-        <CountdownPill ms={countdown} />
-      </div>
-      <ul className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-        {quests.map((q) => (
-          <li key={q.id}>
-            <QuestCard quest={q} current={progress.get(q.id) ?? 0} />
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}
-
-function QuestCard({ quest, current }: { quest: QuestDefinition; current: number }) {
-  const pct = Math.min(100, (current / quest.target) * 100);
-  const done = current >= quest.target;
-  return (
-    <Card variant="solid" padding="lg" radius="lg" className={cn(done && 'border-[color:var(--color-system-green)]/40')}>
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <Heading level="headline" as="h3" className="text-[15px]">
-            {quest.title}
-          </Heading>
-          <Text variant="footnote" className="mt-1 leading-relaxed">
-            {quest.description}
-          </Text>
+        <div className="mt-0.5 text-[12px]" style={{ color: COL.textLo }}>
+          3 günlük görevi tamamla, rastgele $0.50–$5.00 kazan
         </div>
-        <Badge size="sm" tone="accent" className="shrink-0">
-          <Sparkles className="h-3 w-3" aria-hidden />
-          {quest.reward.label}
-        </Badge>
       </div>
-
-      <div className="mt-4 space-y-1.5">
-        <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[color:var(--color-label-tertiary)]">
-          <span>{done ? 'Tamamlandı' : 'İlerleme'}</span>
-          <span className="font-mono tabular-nums">
-            {current.toLocaleString('tr-TR')} / {quest.target.toLocaleString('tr-TR')}
+      <div className="flex flex-col gap-1">
+        <div className="flex justify-between text-[11px]">
+          <span style={{ color: COL.textLo }}>
+            {Math.min(3, completedCount)} / 3
           </span>
+          <span style={{ color: COL.textLo }}>%{Math.floor((Math.min(3, completedCount) / 3) * 100)}</span>
         </div>
-        <div className="h-1.5 w-full overflow-hidden rounded-full bg-[color:var(--color-surface-tertiary)]">
-          <div
-            className={cn(
-              'h-full rounded-full transition-[width] duration-300',
-              done ? 'bg-[color:var(--color-system-green)]' : 'bg-[color:var(--color-accent)]',
-            )}
-            style={{ width: `${pct}%` }}
-          />
+        <div className="h-1.5 overflow-hidden rounded-full" style={{ background: 'rgba(255,255,255,0.05)' }}>
+          <div className="h-full rounded-full transition-[width] duration-500" style={{
+            width: `${(Math.min(3, completedCount) / 3) * 100}%`,
+            background: COL.accent,
+          }} />
         </div>
       </div>
-
-      {done && (
-        <div className="mt-3 flex items-center gap-1.5 text-[12px] font-medium text-[color:var(--color-system-green)]">
-          <Check className="h-3.5 w-3.5" aria-hidden />
-          Hedef tamamlandı — V2'de otomatik ödül teslim.
-        </div>
-      )}
-    </Card>
+      <div className="text-right text-[13px]" style={{ color: COL.text }}>
+        <div className="font-semibold" style={{ color: COL.textHi }}>$0.50–$5.00</div>
+        <div className="text-[11px]" style={{ color: COL.textLo }}>rastgele</div>
+      </div>
+      <div className="flex items-center justify-end">
+        {claimed ? (
+          <span className="inline-flex h-8 items-center gap-1.5 text-[11px] font-semibold" style={{ color: COL.textLo }}>
+            <Check className="h-3.5 w-3.5" style={{ color: COL.accent }} strokeWidth={2.5} />
+            Açıldı
+          </span>
+        ) : ready ? (
+          <button
+            type="button"
+            onClick={onClaim}
+            className="h-8 rounded-md px-3 text-[12px] font-semibold transition-colors hover:brightness-110 active:scale-[0.98]"
+            style={{ background: COL.accent, color: '#0f172a' }}
+          >
+            Aç
+          </button>
+        ) : (
+          <span className="text-[11px]" style={{ color: COL.textXLo }}>Kilitli</span>
+        )}
+      </div>
+    </div>
   );
 }
 
-function CountdownPill({ ms }: { ms: number }) {
-  if (ms <= 0) return null;
-  const totalSec = Math.floor(ms / 1000);
-  const hours = Math.floor(totalSec / 3600);
-  const minutes = Math.floor((totalSec % 3600) / 60);
+/* ─── Meta row — same shape, premium tone ────────────────────────────── */
+
+function MetaRow({ quest, onClaim }: { quest: QuestInstance; onClaim: () => void }) {
+  const completed = quest.progress >= quest.template.target;
+  const pct = (quest.progress / quest.template.target) * 100;
   return (
-    <Badge size="sm" tone="neutral" className="tabular-nums">
-      <Clock className="h-3 w-3" aria-hidden />
-      {hours}sa {minutes}dk
-    </Badge>
+    <div
+      className="grid items-center gap-4 rounded-lg border px-4 py-3.5"
+      style={{
+        gridTemplateColumns: 'minmax(0,1fr) 160px 160px 110px',
+        borderColor: completed && !quest.claimed ? COL.premium : COL.border,
+        background: completed && !quest.claimed ? COL.premiumDim : COL.surface,
+      }}
+    >
+      <div className="min-w-0">
+        <div className="text-[14px] font-semibold" style={{
+          color: quest.claimed ? COL.textLo : COL.textHi,
+          textDecoration: quest.claimed ? 'line-through' : 'none',
+        }}>
+          {quest.template.title} <span className="ml-1 text-[10px] font-bold uppercase tracking-widest" style={{ color: COL.premium }}>· Meta</span>
+        </div>
+        <div className="mt-0.5 text-[12px]" style={{ color: COL.textLo }}>
+          {quest.template.hint}
+        </div>
+      </div>
+      <div className="flex flex-col gap-1">
+        <div className="flex justify-between text-[11px]">
+          <span style={{ color: COL.textLo }}>{quest.progress} / {quest.template.target}</span>
+          <span style={{ color: COL.textLo }}>%{Math.floor(pct)}</span>
+        </div>
+        <div className="h-1.5 overflow-hidden rounded-full" style={{ background: 'rgba(255,255,255,0.05)' }}>
+          <div className="h-full rounded-full transition-[width] duration-500" style={{
+            width: `${Math.min(100, pct)}%`,
+            background: COL.premium,
+          }} />
+        </div>
+      </div>
+      <div className="text-right text-[13px]" style={{ color: COL.text }}>
+        <div className="font-semibold" style={{ color: COL.textHi }}>$50 + Anahtar</div>
+        <div className="text-[11px]" style={{ color: COL.textLo }}>+5.000 XP</div>
+      </div>
+      <div className="flex items-center justify-end">
+        {quest.claimed ? (
+          <span className="inline-flex h-8 items-center gap-1.5 text-[11px] font-semibold" style={{ color: COL.textLo }}>
+            <Check className="h-3.5 w-3.5" style={{ color: COL.premium }} strokeWidth={2.5} />
+            Alındı
+          </span>
+        ) : completed ? (
+          <button
+            type="button"
+            onClick={onClaim}
+            className="h-8 rounded-md px-3 text-[12px] font-semibold transition-colors hover:brightness-110 active:scale-[0.98]"
+            style={{ background: COL.premium, color: '#0f172a' }}
+          >
+            Aç
+          </button>
+        ) : (
+          <span className="text-[11px]" style={{ color: COL.textXLo }}>
+            {quest.template.target - quest.progress} kaldı
+          </span>
+        )}
+      </div>
+    </div>
   );
 }
 
-function msUntilNextDay(now: Date): number {
-  const tomorrow = new Date(now);
-  tomorrow.setHours(24, 0, 0, 0);
-  return tomorrow.getTime() - now.getTime();
+/* ─── Claim flash ────────────────────────────────────────────────────── */
+
+function ClaimFlash({
+  rewards, title, tone, onDone,
+}: {
+  rewards: QuestReward[];
+  title: string;
+  tone: 'free' | 'premium';
+  onDone: () => void;
+}) {
+  // Stabilise onDone in a ref so the timeout doesn't get reset on every
+  // parent re-render (the page re-renders every second for timers, which
+  // would otherwise leak the overlay forever).
+  const onDoneRef = useRef(onDone);
+  useEffect(() => { onDoneRef.current = onDone; }, [onDone]);
+  useEffect(() => {
+    const t = setTimeout(() => onDoneRef.current(), 2000);
+    return () => clearTimeout(t);
+  }, []);
+  const toneColor = tone === 'premium' ? COL.premium : COL.accent;
+  return (
+    <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-black/40">
+      <div className="rounded-xl border px-7 py-6 text-center" style={{
+        borderColor: COL.border, background: COL.surface,
+        animation: 'questFlashPop 260ms cubic-bezier(0.34,1.56,0.64,1)',
+      }}>
+        <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full" style={{
+          background: `${toneColor}22`, color: toneColor,
+        }}>
+          <Gift className="h-5 w-5" />
+        </div>
+        <div className="mt-2 text-[10px] font-semibold uppercase tracking-widest" style={{ color: COL.textLo }}>
+          {title}
+        </div>
+        <div className="mt-1 flex flex-col items-center gap-0.5">
+          {rewards.map((r, i) => (
+            <div key={i} className="text-[17px] font-semibold tabular-nums" style={{
+              color: r.kind === 'xp' ? COL.textHi : toneColor,
+            }}>
+              +{rewardLabel(r)}
+            </div>
+          ))}
+        </div>
+      </div>
+      <style jsx>{`
+        @keyframes questFlashPop {
+          0%   { transform: scale(0.85); opacity: 0; }
+          100% { transform: scale(1); opacity: 1; }
+        }
+      `}</style>
+    </div>
+  );
 }
 
-function msUntilNextMonday(now: Date): number {
-  const next = new Date(now);
-  const daysAhead = (8 - next.getDay()) % 7 || 7;
-  next.setDate(next.getDate() + daysAhead);
-  next.setHours(0, 0, 0, 0);
-  return next.getTime() - now.getTime();
+/* ─── Dev faker — hidden behind a small inline link ──────────────────── */
+
+function DevFaker() {
+  const progressQuest = useQuests((s) => s.progressQuest);
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        progressQuest('login', 99);
+        progressQuest('wager', 99999);
+        progressQuest('variety', 99);
+        progressQuest('open_case', 99);
+        progressQuest('case_battle', 99);
+        progressQuest('big_bet', 99999);
+        for (const g of ['crash', 'mines', 'dice', 'tower', 'plinko']) {
+          progressQuest('play_game', 99, { game: g });
+          progressQuest('multiplier', 99, { game: g });
+        }
+      }}
+      className="text-[10px] underline-offset-2 hover:underline"
+      style={{ color: COL.textXLo }}
+    >
+      [test: tümünü tamamla]
+    </button>
+  );
 }
 
-interface ProfileSummaryShape {
-  totalRounds: number;
-  totalWageredCC: bigint;
-  biggestWinCC: bigint;
-  byGame: {
-    'case-opening': { rounds: number };
-    crash: { rounds: number };
+/* ─── Main view ──────────────────────────────────────────────────────── */
+
+export function QuestsView() {
+  const refresh = useQuests((s) => s.refresh);
+  const daily = useQuests((s) => s.daily);
+  const weekly = useQuests((s) => s.weekly);
+  const meta = useQuests((s) => s.meta);
+  const dailyChestClaimed = useQuests((s) => s.dailyChestClaimed);
+  const rerollUsed = useQuests((s) => s.rerollUsed);
+  const claimDaily = useQuests((s) => s.claimDaily);
+  const claimWeekly = useQuests((s) => s.claimWeekly);
+  const claimMeta = useQuests((s) => s.claimMeta);
+  const claimDailyChest = useQuests((s) => s.claimDailyChest);
+  const reroll = useQuests((s) => s.reroll);
+
+  const credit = useWallet((s) => s.credit);
+  const initialise = useWallet((s) => s.initialiseIfNeeded);
+  const addXp = useBattlePass((s) => s.addXp);
+
+  const [flash, setFlash] = useState<{ rewards: QuestReward[]; title: string; tone: 'free' | 'premium' } | null>(null);
+  const [, force] = useState(0);
+
+  useEffect(() => {
+    initialise();
+    refresh();
+    const t = setInterval(() => force((x) => x + 1), 1000);
+    return () => clearInterval(t);
+  }, [initialise, refresh]);
+
+  const applyRewards = (rewards: QuestReward[]) => {
+    for (const r of rewards) {
+      if (r.kind === 'cc') credit(BigInt(r.amount));
+      else if (r.kind === 'xp') addXp(r.amount);
+    }
   };
-}
 
-interface CrashStatsShape {
-  rounds: { multiplier: number; busted: boolean }[];
-  biggestMultiplier: number;
-}
+  const onClaimDaily = (idx: number) => {
+    const result = claimDaily(idx);
+    if (result === null) return;
+    applyRewards(result.rewards);
+    setFlash({ rewards: result.rewards, title: 'Görev tamamlandı', tone: 'free' });
+  };
+  const onClaimWeekly = (idx: number) => {
+    const result = claimWeekly(idx);
+    if (result === null) return;
+    applyRewards(result.rewards);
+    setFlash({ rewards: result.rewards, title: 'Haftalık tamamlandı', tone: 'premium' });
+  };
+  const onClaimMeta = () => {
+    const result = claimMeta();
+    if (result === null) return;
+    applyRewards(result.rewards);
+    setFlash({ rewards: result.rewards, title: 'Meta sandık açıldı', tone: 'premium' });
+  };
+  const onClaimChest = () => {
+    const result = claimDailyChest();
+    if (result === null) return;
+    credit(BigInt(result.ccBonus));
+    setFlash({ rewards: [{ kind: 'cc', amount: result.ccBonus }], title: 'Bonus sandık', tone: 'free' });
+  };
 
-function questProgressMap(summary: ProfileSummaryShape, crash: CrashStatsShape): Map<string, number> {
-  const out = new Map<string, number>();
-  // Today's rough proxies: we use lifetime stats since we don't yet have a
-  // daily-snapshot store. V2 will snapshot at midnight.
-  out.set('play-3-rounds', summary.totalRounds);
-  out.set('play-10-rounds', summary.totalRounds);
+  const dailyDone = daily.filter((q) => q.claimed).length;
+  const weeklyDone = weekly.filter((q) => q.claimed).length;
 
-  const crashWins = crash.rounds.filter((r) => !r.busted).length;
-  out.set('win-3-crash', crashWins);
+  return (
+    <div className="mx-auto flex w-full max-w-[980px] flex-col gap-6 px-4 pb-12 pt-6 sm:px-6">
+      {/* Page header — simple, single line */}
+      <div className="flex items-baseline justify-between gap-4">
+        <h1 className="text-[28px] font-semibold tracking-tight" style={{ color: COL.textHi }}>
+          Görevler
+        </h1>
+        <DevFaker />
+      </div>
 
-  const has2x = crash.rounds.some((r) => !r.busted && r.multiplier >= 2);
-  out.set('win-2x-multiplier', has2x ? 1 : 0);
+      {/* Daily section */}
+      <section className="flex flex-col gap-2">
+        <div className="flex items-baseline justify-between">
+          <div className="flex items-baseline gap-2">
+            <h2 className="text-[15px] font-semibold" style={{ color: COL.textHi }}>
+              Günlük
+            </h2>
+            <span className="text-[12px] tabular-nums" style={{ color: COL.textLo }}>
+              {dailyDone} / {daily.length}
+            </span>
+          </div>
+          <div className="text-[11px] tabular-nums" style={{ color: COL.textLo }}>
+            Yenilenme: <span style={{ color: COL.accent }}>{msToHMS(dailyResetMs())}</span>
+          </div>
+        </div>
 
-  out.set('win-5x-multiplier', crash.biggestMultiplier >= 5 ? 1 : 0);
+        {daily.length === 0 ? (
+          <div className="rounded-lg border px-4 py-6 text-center text-[12px]" style={{
+            borderColor: COL.border, background: COL.surface, color: COL.textLo,
+          }}>
+            Görevler hazırlanıyor…
+          </div>
+        ) : (
+          <div className="flex flex-col gap-1.5">
+            {daily.map((q, i) => (
+              <QuestRow
+                key={q.template.id + q.rolledAt}
+                quest={q}
+                tone="free"
+                onClaim={() => onClaimDaily(i)}
+                onReroll={() => reroll(i)}
+                canReroll={!rerollUsed}
+              />
+            ))}
+            <DailyChestRow
+              completedCount={dailyDone}
+              claimed={dailyChestClaimed}
+              onClaim={onClaimChest}
+            />
+          </div>
+        )}
+      </section>
 
-  out.set('wager-10k', Number(summary.totalWageredCC));
+      {/* Weekly section */}
+      <section className="flex flex-col gap-2">
+        <div className="flex items-baseline justify-between">
+          <div className="flex items-baseline gap-2">
+            <h2 className="text-[15px] font-semibold" style={{ color: COL.textHi }}>
+              Haftalık
+            </h2>
+            <span className="text-[12px] tabular-nums" style={{ color: COL.textLo }}>
+              {weeklyDone} / {weekly.length}
+            </span>
+          </div>
+          <div className="text-[11px] tabular-nums" style={{ color: COL.textLo }}>
+            Yenilenme: <span style={{ color: COL.premium }}>{msToDH(weeklyResetMs())}</span>
+          </div>
+        </div>
 
-  out.set('open-case', summary.byGame['case-opening'].rounds);
-  out.set('mines-cashout', 0); // V2: separate mines stats hook
-  out.set('roulette-win', 0); // V2: roulette personal stats
+        {weekly.length === 0 ? (
+          <div className="rounded-lg border px-4 py-6 text-center text-[12px]" style={{
+            borderColor: COL.border, background: COL.surface, color: COL.textLo,
+          }}>
+            Haftalık görevler hazırlanıyor…
+          </div>
+        ) : (
+          <div className="flex flex-col gap-1.5">
+            {weekly.map((q, i) => (
+              <QuestRow
+                key={q.template.id + q.rolledAt}
+                quest={q}
+                tone="premium"
+                onClaim={() => onClaimWeekly(i)}
+              />
+            ))}
+            {meta !== null && <MetaRow quest={meta} onClaim={onClaimMeta} />}
+          </div>
+        )}
+      </section>
 
-  out.set('big-win-1000', Number(summary.biggestWinCC));
+      {/* Suppress unused */}
+      <span style={{ display: 'none' }}>{WEEKLY_META.target}</span>
 
-  return out;
+      {flash !== null && (
+        <ClaimFlash
+          rewards={flash.rewards}
+          title={flash.title}
+          tone={flash.tone}
+          onDone={() => setFlash(null)}
+        />
+      )}
+    </div>
+  );
 }

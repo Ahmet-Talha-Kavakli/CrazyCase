@@ -7,7 +7,7 @@ import { Activity, Sparkles } from 'lucide-react';
 import { Avatar } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@crazycase/ui/lib/cn';
-import { formatCC, rarityColor } from '@/lib/format';
+import { formatUsd, rarityColor } from '@/lib/format';
 
 interface LiveDrop {
   id: string;
@@ -130,7 +130,7 @@ function DropPill({ drop }: { drop: LiveDrop }) {
         </span>
         <span className="text-[color:var(--color-label-tertiary)]">·</span>
         <span className="font-semibold tabular-nums text-[color:var(--color-system-green)]">
-          +{formatCC(net)}
+          +{formatUsd(net)}
         </span>
         <Sparkles className="hidden h-3 w-3 text-[color:var(--color-accent)] opacity-0 transition group-hover:opacity-100 sm:inline" aria-hidden />
       </Link>

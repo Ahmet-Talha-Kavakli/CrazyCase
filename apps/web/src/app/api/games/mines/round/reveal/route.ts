@@ -1,29 +1,47 @@
 import { NextResponse } from 'next/server';
-import { SessionError, revealTile } from '@/lib/mines-session';
+import { z } from 'zod';
+import { revealTile, MinesError } from '@/lib/mines-room';
+import { getOrCreateCurrentUser } from '@/lib/auth/current-user';
 
 export const dynamic = 'force-dynamic';
 
-interface RevealBody {
-  sessionId?: unknown;
-  roundId?: unknown;
-  tileIndex?: unknown;
-}
+const BodySchema = z.object({
+  roundId: z.string().min(1).max(128),
+  tileIndex: z.number().int().min(0).max(48),
+  clientPlayerId: z.string().min(1).max(64).optional(),
+  clientUsername: z.string().min(1).max(40).optional(),
+});
 
 export async function POST(request: Request) {
-  const body = (await request.json().catch(() => ({}))) as RevealBody;
-  const { sessionId, roundId, tileIndex } = body;
+  const raw = await request.json().catch(() => ({}));
+  const parsed = BodySchema.safeParse(raw);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: parsed.error.issues[0]?.message ?? 'Invalid body' },
+      { status: 400 },
+    );
+  }
+  const { roundId, tileIndex, clientPlayerId } = parsed.data;
 
-  if (typeof sessionId !== 'string' || typeof roundId !== 'string' || typeof tileIndex !== 'number') {
-    return NextResponse.json({ error: 'Invalid request body' }, { status: 400 });
+  let userId: string;
+  try {
+    const user = await getOrCreateCurrentUser();
+    userId = user.id;
+  } catch {
+    if (!clientPlayerId) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+    userId = clientPlayerId;
   }
 
   try {
-    const result = revealTile(sessionId, roundId, tileIndex);
-    return NextResponse.json(result);
+    const result = await revealTile({ userId, roundId, tileIndex });
+    return NextResponse.json({ ok: true, reveal: result });
   } catch (err) {
-    if (err instanceof SessionError) {
-      return NextResponse.json({ error: err.message }, { status: 400 });
-    }
-    return NextResponse.json({ error: 'Unexpected error' }, { status: 500 });
+    const status = err instanceof MinesError ? 400 : 500;
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : 'Unknown error' },
+      { status },
+    );
   }
 }

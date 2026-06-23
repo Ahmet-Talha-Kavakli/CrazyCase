@@ -101,7 +101,7 @@ describe('UpgraderEngine.computeOutcome', () => {
       1,
     );
     const outcome = await engine.computeOutcome(ctx);
-    expect(outcome.result.probability).toBeCloseTo((100 / 250) * 0.85, 6);
+    expect(outcome.result.probability).toBeCloseTo((100 / 250) * 0.95, 6);
     expect(outcome.result.multiplier).toBe(2.5);
     expect(outcome.result.targetSkinId).toBe('t1');
   });
@@ -174,7 +174,7 @@ describe('UpgraderEngine.computeOutcome', () => {
     expect(outcome.roundId).toBe(ctx.roundId);
   });
 
-  it('long-run RTP across many rounds ≈ houseEdge (0.85)', async () => {
+  it('long-run RTP across many rounds ≈ houseEdge (0.95)', async () => {
     const serverSeed = await createServerSeed();
     const serverSeedHash = await hashServerSeed(serverSeed);
     const source = 100n;
@@ -201,14 +201,14 @@ describe('UpgraderEngine.computeOutcome', () => {
     }
     const totalRisk = source * BigInt(N);
     const rtp = Number(payoutTotal) / Number(totalRisk);
-    expect(rtp).toBeGreaterThan(0.75);
-    expect(rtp).toBeLessThan(0.95);
+    expect(rtp).toBeGreaterThan(0.85);
+    expect(rtp).toBeLessThan(1.05);
   });
 
   it('exposes houseEdge constant via the engine instance', () => {
     const engineCustom = new UpgraderEngine({ houseEdge: 0.9 });
     expect(engineCustom.houseEdge).toBe(0.9);
-    expect(engine.houseEdge).toBe(0.85);
+    expect(engine.houseEdge).toBe(0.95);
   });
 
   it('throws when there are no bettors', async () => {

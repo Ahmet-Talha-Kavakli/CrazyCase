@@ -1,16 +1,11 @@
 import type { Metadata } from 'next';
-import { Container } from '@/components/layout';
 import { ProfileView } from './profile-view';
 
 export const metadata: Metadata = {
-  title: 'Profil',
-  description: 'Senin CrazyCase profilin — istatistikler, başarımlar, geçmiş.',
+  title: 'Profil · CrazyCase',
+  description: 'Profil, istatistikler, Steam bağlantısı, hesap ayarları.',
 };
 
 export default function ProfilePage() {
-  return (
-    <Container width="wide" className="py-10">
-      <ProfileView />
-    </Container>
-  );
+  return <ProfileView />;
 }

@@ -7,4 +7,4 @@ export type {
   ValidationResult,
 } from '@crazycase/core';
 
-export { computeHMAC, bytesToInt } from '@crazycase/provably-fair';
+export { bytesToInt, computeHMAC } from '@crazycase/provably-fair';

@@ -1,1 +1,38 @@
 @import '@crazycase/ui/styles/globals.css';
+
+/* ============================================================
+ * Lobby case card — Hellcase-style hover/idle behavior.
+ *
+ * Layer 1 (.cc-case-base): the empty colored case art.
+ *   Idle: sharp + full brightness — clear view of the case.
+ *   Hover: blur(3px) + brightness 0.85 — focus shifts to the skin overlay.
+ *
+ * Layer 2 (.cc-case-float): the skin/weapon emerging from the case.
+ *   Idle: gentle ±6% Y float, looks like it's hovering in place.
+ *   Hover: lifts to translate(-50%, -55%) + scale 1.08 — pulled toward the
+ *   viewer, but not so high it leaves the case behind.
+ * ============================================================ */
+/* Skin sits in the upper-middle of the card. Its bottom edge meets the case
+ * mouth/lip area, so visually it looks like the weapon is rising out of the
+ * open case.
+ * -50% horizontal centers; -65% vertical pushes the skin up so it floats
+ * above the case interior, with only its lowest point near the case opening.
+ */
+@keyframes cc-case-float-kf {
+  0%, 100% { transform: translate(-50%, -65%) scale(1); }
+  50%      { transform: translate(-50%, -72%) scale(1); }
+}
+.cc-case-float {
+  animation: cc-case-float-kf 3.4s ease-in-out infinite;
+}
+.group:hover .cc-case-float {
+  animation: none;
+  /* Centered on the card stage — karambit settles into the middle on hover. */
+  transform: translate(-50%, -50%) scale(1.10);
+}
+.group:hover .cc-case-base {
+  filter: var(--cc-hover-filter, blur(0) brightness(1)) !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .cc-case-float { animation: none; }
+}

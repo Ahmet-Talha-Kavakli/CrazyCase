@@ -1,568 +1,475 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Volume2, VolumeX, PackageOpen } from 'lucide-react';
 import Link from 'next/link';
-import { ChevronLeft, Sparkles, ShieldCheck, ArrowRight, Lock } from 'lucide-react';
-import { toast } from 'sonner';
-import type { SkinItem, SkinRarity, SkinExterior } from '@crazycase/core';
-import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
-import { Heading, Text } from '@/components/ui/typography';
-import { SkinThumbnail } from '@/components/skin/skin-thumbnail';
-import { RarityBadge } from '@/components/skin/rarity-badge';
-import { createInventoryItem, useWallet, type InventoryItem } from '@/lib/store';
-import { useUpgraderStats, type UpgraderRoundStat } from '@/lib/upgrader-stats';
-import { UPGRADER_HOUSE_EDGE, UPGRADER_MAX_PROBABILITY } from '@crazycase/game-upgrader';
-import { formatCC } from '@/lib/format';
-import { SourcePicker } from './source-picker';
-import { TargetPicker } from './target-picker';
-import { UpgradeDial, type DialPhase } from './upgrade-dial';
-import { ProbabilityDisplay } from './probability-display';
-import { HistoryStrip } from './history-strip';
-import { PersonalStats } from './personal-stats';
-import { RoundDetailModal } from './round-detail-modal';
+import { useUser } from '@clerk/nextjs';
+import { useWallet, type InventoryItem } from '@/lib/store';
+import { useUpgraderStats } from '@/lib/upgrader-stats';
+import { useSkinPool } from '@/lib/use-skin-pool';
+import type { UpgraderPoolItem } from '@/lib/upgrader-pool.generated';
+import { InventorySelectionProvider } from '@/lib/inventory-selection-context';
+import { useGlobalSidebar } from '@/lib/global-sidebar-store';
+import { CrashFX, type CrashFXHandle } from '../crash/crash-fx';
+import { StepHeader } from './step-header';
+import { SkinBand } from './skin-band';
+import { CircularGauge, type CircularGaugeHandle } from './circular-gauge';
+import { MultiplierChips } from './multiplier-chips';
+import { SkinPool } from './skin-pool';
+import { getOrCreateUpgraderIdentity, type UpgraderIdentity } from './upgrader-identity';
+import { playChime, playWin, playLoss, playAnticipation, setMuted, unlockAudio } from './upgrader-audio';
+import './upgrader.css';
 
-export interface SerialisedSkin {
-  id: string;
-  name: string;
-  weapon: string;
-  exterior: SkinExterior;
-  rarity: SkinRarity;
-  priceCC: string;
-  imageUrl: string;
-  statTrak?: boolean;
-  souvenir?: boolean;
-}
+const HOUSE_EDGE = 0.95;
+const MAX_PROBABILITY = 0.95;
+const BIG_WIN_MULT = 5;
 
-interface Session {
-  sessionId: string;
-  serverSeedHash: string;
-  nonce: number;
-}
+type Phase = 'idle' | 'spinning' | 'settled-win' | 'settled-bust';
 
-interface PlayResponse {
-  roundId: string;
-  nonce: number;
-  serverSeedHash: string;
-  clientSeed: string;
-  rngRaw: string;
-  rollValue: number;
-  probability: number;
-  multiplier: number;
-  won: boolean;
-  endedAt: number;
-}
-
-const SPIN_DURATION_MS = 3000;
-
-function probabilityForUpgrade(sourceCC: bigint, targetCC: bigint): number {
-  if (sourceCC <= 0n || targetCC <= 0n) return 0;
-  if (targetCC <= sourceCC) return 0;
+function predictedProbability(sourceCC: bigint, targetCC: bigint): number {
+  if (sourceCC <= 0n || targetCC <= sourceCC) return 0;
   const fair = Number(sourceCC) / Number(targetCC);
-  return Math.min(fair * UPGRADER_HOUSE_EDGE, UPGRADER_MAX_PROBABILITY);
+  return Math.min(fair * HOUSE_EDGE, MAX_PROBABILITY);
 }
 
-function deserialise(skin: SerialisedSkin): SkinItem {
-  return {
-    id: skin.id,
-    name: skin.name,
-    weapon: skin.weapon,
-    exterior: skin.exterior,
-    rarity: skin.rarity,
-    priceCC: BigInt(skin.priceCC),
-    imageUrl: skin.imageUrl,
-    ...(skin.statTrak === true ? { statTrak: true } : {}),
-    ...(skin.souvenir === true ? { souvenir: true } : {}),
-  };
+/**
+ * Given a source value and a desired *multiplier*, return the cheapest pool
+ * skin that fits within ±15% of `source × multiplier`. Fallback: cheapest
+ * skin whose price ≥ source × multiplier.
+ */
+function pickSkinForMultiplier(
+  pool: UpgraderPoolItem[],
+  sourceCC: bigint,
+  multiplier: number,
+): string | null {
+  if (sourceCC <= 0n || pool.length === 0) return null;
+  const targetCC = Number(sourceCC) * multiplier;
+  const candidates = pool.filter((it) => {
+    const p = it.priceCC;
+    return p >= targetCC * 0.85 && p <= targetCC * 1.15;
+  });
+  if (candidates.length > 0) {
+    candidates.sort((a, b) => Math.abs(a.priceCC - targetCC) - Math.abs(b.priceCC - targetCC));
+    return candidates[0]!.id;
+  }
+  const fallback = pool.filter((it) => it.priceCC >= targetCC).sort((a, b) => a.priceCC - b.priceCC);
+  return fallback[0]?.id ?? null;
 }
 
-export function UpgraderRoom({ catalogue }: { catalogue: SerialisedSkin[] }) {
-  const inventory = useWallet((s) => s.inventory);
+export function UpgraderRoom() {
+  const { isSignedIn, isLoaded: clerkLoaded } = useUser();
   const initialiseIfNeeded = useWallet((s) => s.initialiseIfNeeded);
-  const debit = useWallet((s) => s.debit);
-  const credit = useWallet((s) => s.credit);
-  const addInventoryItem = useWallet((s) => s.addInventoryItem);
-  const sellInventoryItem = useWallet((s) => s.sellInventoryItem);
-  const recordWalletHistory = useWallet((s) => s.recordHistory);
-  const recordUpgraderStat = useUpgraderStats((s) => s.recordRound);
-  const upgraderHistory = useUpgraderStats((s) => s.rounds);
+  const inventory = useWallet((s) => s.inventory);
+  const setInventory = useWallet((s) => s.setInventory);
 
-  const [session, setSession] = useState<Session | null>(null);
-  const [sourceInstanceId, setSourceInstanceId] = useState<string | null>(null);
-  const [targetSkinId, setTargetSkinId] = useState<string | null>(null);
-  const [dialPhase, setDialPhase] = useState<DialPhase>('idle');
-  const [pendingResult, setPendingResult] = useState<PlayResponse | null>(null);
-  const [pendingSourceSnapshot, setPendingSourceSnapshot] =
-    useState<InventoryItem | null>(null);
-  const [pendingTargetSnapshot, setPendingTargetSnapshot] =
-    useState<SerialisedSkin | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [selectedRound, setSelectedRound] = useState<UpgraderRoundStat | null>(null);
-  const [modalOpen, setModalOpen] = useState(false);
-  const sessionRequested = useRef(false);
+  const inventoryById = useMemo<Map<string, InventoryItem>>(
+    () => new Map(inventory.map((it) => [it.instanceId, it])),
+    [inventory],
+  );
+
+  const recordStat = useUpgraderStats((s) => s.recordRound);
+  const openGlobalSidebar = useGlobalSidebar((s) => s.open);
+  const { items: skinPool, byId: skinPoolById, loading: poolLoading } = useSkinPool();
+
+  const [identity, setIdentity] = useState<UpgraderIdentity | null>(null);
+  const [phase, setPhase] = useState<Phase>('idle');
+  /** Selected inventory instance id (cap=1). */
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [targetId, setTargetId] = useState<string | null>(null);
+  const [activeMult, setActiveMult] = useState<number | null>(null);
+  const [muted, setMutedState] = useState<boolean>(false);
+  const [popped, setPopped] = useState<boolean>(false);
+  const [shattered, setShattered] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [revealResult, setRevealResult] = useState<null | {
+    won: boolean;
+    payoutCC: bigint;
+    multiplier: number;
+    netCC: bigint;
+  }>(null);
+
+  const fxRef = useRef<CrashFXHandle | null>(null);
+  const boardRef = useRef<HTMLDivElement | null>(null);
+  const gaugeRef = useRef<CircularGaugeHandle | null>(null);
 
   useEffect(() => {
-    initialiseIfNeeded();
-  }, [initialiseIfNeeded]);
-
+    setIdentity(getOrCreateUpgraderIdentity());
+    initialiseIfNeeded?.();
+    // Sidebar auto-open — picking a source skin from inventory is the only
+    // way to enter the game, so the panel should be visible on entry.
+    openGlobalSidebar();
+  }, [initialiseIfNeeded, openGlobalSidebar]);
+  useEffect(() => { setMuted(muted); }, [muted]);
   useEffect(() => {
-    if (sessionRequested.current) return;
-    sessionRequested.current = true;
-    fetch('/api/games/upgrader/session/init', { method: 'POST' })
-      .then((r) => r.json() as Promise<Session>)
-      .then(setSession)
-      .catch(() => setError('Provably Fair oturumu açılamadı. Sayfayı yenile.'));
+    if (identity === null) return;
+    void fetch('/api/games/upgrader/session/init', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        clientPlayerId: identity.playerId,
+        clientUsername: identity.username,
+      }),
+    }).catch(() => { /* ignore */ });
+  }, [identity]);
+
+  // Hard cap on selection to 1 — single-source upgrade.
+  const cappedSelectedIds = useMemo(() => selectedIds.slice(0, 1), [selectedIds]);
+  const sourceInventoryId = cappedSelectedIds[0] ?? null;
+  const source = useMemo<InventoryItem | null>(
+    () => (sourceInventoryId === null ? null : inventoryById.get(sourceInventoryId) ?? null),
+    [sourceInventoryId, inventoryById],
+  );
+  const sourceCC = useMemo<bigint>(
+    () => (source === null ? 0n : source.skin.priceCC),
+    [source],
+  );
+
+  const target = useMemo(
+    () => (targetId === null ? null : skinPoolById.get(targetId) ?? null),
+    [targetId, skinPoolById],
+  );
+  const targetCC = useMemo(() => (target === null ? 0n : BigInt(target.priceCC)), [target]);
+  const probability = useMemo(
+    () => predictedProbability(sourceCC, targetCC),
+    [sourceCC, targetCC],
+  );
+  const multiplier = useMemo(() => {
+    if (sourceCC <= 0n || target === null) return 0;
+    return Number(targetCC) / Number(sourceCC);
+  }, [sourceCC, targetCC, target]);
+
+  const handleSelectMult = useCallback((m: number | null) => {
+    setActiveMult(m);
+    if (m === null) return;
+    const id = pickSkinForMultiplier(skinPool, sourceCC, m);
+    if (id !== null) setTargetId(id);
+  }, [sourceCC, skinPool]);
+
+  const handleSelectTarget = useCallback((id: string) => {
+    setTargetId(id);
+    setActiveMult(null);
   }, []);
 
-  // Deselect the source if it disappears from inventory (e.g. consumed last round).
-  useEffect(() => {
-    if (
-      sourceInstanceId !== null &&
-      !inventory.some((i) => i.instanceId === sourceInstanceId)
-    ) {
-      setSourceInstanceId(null);
-    }
-  }, [inventory, sourceInstanceId]);
+  const handleSelectionChange = useCallback((ids: string[]) => {
+    if (phase !== 'idle') return;
+    setSelectedIds(ids.slice(0, 1));
+  }, [phase]);
 
-  const selectedSource = useMemo(
-    () => inventory.find((i) => i.instanceId === sourceInstanceId) ?? null,
-    [inventory, sourceInstanceId],
-  );
-  const selectedTarget = useMemo(
-    () => catalogue.find((s) => s.id === targetSkinId) ?? null,
-    [catalogue, targetSkinId],
-  );
+  const canSpin =
+    phase === 'idle'
+    && isSignedIn === true
+    && source !== null
+    && target !== null
+    && probability > 0;
 
-  // Live probability for the dial — uses *pendingTargetSnapshot* during spin so
-  // the numbers don't change underneath the player if they change selection.
-  const dialSource =
-    dialPhase === 'idle' ? selectedSource : pendingSourceSnapshot;
-  const dialTarget =
-    dialPhase === 'idle' ? selectedTarget : pendingTargetSnapshot;
+  const handleSpin = useCallback(async () => {
+    if (identity === null || !canSpin || source === null || target === null) return;
+    unlockAudio();
 
-  const dialSourceCC = dialSource?.skin.priceCC ?? null;
-  const dialTargetCC =
-    dialTarget !== null ? BigInt(dialTarget.priceCC) : null;
+    setPhase('spinning');
+    setRevealResult(null);
+    setPopped(false);
+    setShattered(false);
+    setErrorMsg(null);
 
-  const probability = useMemo(() => {
-    if (pendingResult !== null) return pendingResult.probability;
-    if (dialSourceCC === null || dialTargetCC === null) return 0;
-    return probabilityForUpgrade(dialSourceCC, dialTargetCC);
-  }, [pendingResult, dialSourceCC, dialTargetCC]);
-
-  const multiplier = useMemo(() => {
-    if (pendingResult !== null) return pendingResult.multiplier;
-    if (dialSourceCC === null || dialTargetCC === null || dialSourceCC <= 0n) return 0;
-    return Number(dialTargetCC) / Number(dialSourceCC);
-  }, [pendingResult, dialSourceCC, dialTargetCC]);
-
-  const canUpgrade =
-    session !== null &&
-    selectedSource !== null &&
-    selectedTarget !== null &&
-    BigInt(selectedTarget.priceCC) > selectedSource.skin.priceCC &&
-    dialPhase === 'idle' &&
-    !busy;
-
-  // ─── Action: trigger upgrade ─────────────────────────────────────────────
-
-  const onUpgrade = useCallback(async () => {
-    if (!canUpgrade || session === null || selectedSource === null || selectedTarget === null) {
-      return;
-    }
-    setError(null);
-    setBusy(true);
-
-    // Snapshot the source/target so selection changes after click don't leak in.
-    const sourceSnapshot = selectedSource;
-    const targetSnapshot = selectedTarget;
-    setPendingSourceSnapshot(sourceSnapshot);
-    setPendingTargetSnapshot(targetSnapshot);
+    playAnticipation(380);
+    await new Promise((r) => setTimeout(r, 380));
 
     try {
-      const clientSeed = crypto.randomUUID();
-      const response = await fetch('/api/games/upgrader/round/play', {
+      const res = await fetch('/api/games/upgrader/round/spin', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          sessionId: session.sessionId,
-          sourceSkinId: sourceSnapshot.skin.id,
-          sourcePriceCC: sourceSnapshot.skin.priceCC.toString(),
-          targetSkinId: targetSnapshot.id,
-          targetPriceCC: targetSnapshot.priceCC,
-          clientSeed,
+          sourceInventoryId: source.instanceId,
+          targetSkinId: target.id,
+          clientPlayerId: identity.playerId,
+          clientUsername: identity.username,
         }),
       });
-      if (!response.ok) {
-        const data = (await response.json().catch(() => ({}))) as { error?: string };
-        throw new Error(data.error ?? `Yükseltme reddedildi (${response.status})`);
+      if (!res.ok) {
+        const json = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(json.error ?? 'Upgrade başarısız');
       }
-      const data = (await response.json()) as PlayResponse;
-      setPendingResult(data);
-      setDialPhase('spinning');
-      setSession((s) => (s !== null ? { ...s, nonce: data.nonce } : s));
+      const json = (await res.json()) as {
+        ok: boolean;
+        spin: {
+          roundId: string;
+          won: boolean;
+          rollValue: number;
+          probability: number;
+          multiplier: number;
+          betCC: string;
+          payoutCC: string;
+          targetSkinId: string;
+          targetHashName: string;
+          targetImage: string;
+          targetRarity: string;
+        };
+      };
+      const r = json.spin;
+      const payoutCC = BigInt(r.payoutCC);
+      const stakeCC = BigInt(r.betCC);
+      const netCC = payoutCC - stakeCC;
+
+      await gaugeRef.current?.spinTo(r.rollValue, 4500);
+
+      setPhase(r.won ? 'settled-win' : 'settled-bust');
+      setRevealResult({ won: r.won, payoutCC, multiplier: r.multiplier, netCC });
+
+      // Update local inventory: source consumed; on win append target.
+      const nextInventory: InventoryItem[] = inventory.filter((it) => it.instanceId !== source.instanceId);
+      if (r.won) {
+        nextInventory.unshift({
+          instanceId: `${r.roundId}-${target.id}`,
+          skin: {
+            id: target.id,
+            weapon: target.displayName.split(' | ')[0] ?? '',
+            name: target.displayName.split(' | ')[1]?.split(' (')[0] ?? target.displayName,
+            rarity: poolRarityToInventory(target.rarity),
+            exterior: 'FT',
+            priceCC: BigInt(target.priceCC),
+            imageUrl: target.image,
+          },
+          acquiredAt: Date.now(),
+          source: 'upgrader',
+        });
+      }
+      setInventory(nextInventory);
+
+      if (r.won) {
+        setPopped(true);
+        gaugeRef.current?.pulseWin();
+        playWin(r.multiplier >= BIG_WIN_MULT);
+        const board = boardRef.current;
+        if (board) {
+          const rect = board.getBoundingClientRect();
+          fxRef.current?.flashWin();
+          fxRef.current?.fireConfetti({
+            x: rect.left + rect.width / 2,
+            y: rect.top + rect.height / 3,
+            intensity: r.multiplier >= BIG_WIN_MULT ? 1.8 : 0.9,
+          });
+          if (r.multiplier >= BIG_WIN_MULT) fxRef.current?.shakeScreen('soft');
+        }
+      } else {
+        setShattered(true);
+        gaugeRef.current?.pulseLoss();
+        playLoss();
+        fxRef.current?.flashCrash();
+      }
+
+      recordStat({
+        roundId: r.roundId,
+        betCC: r.betCC,
+        payoutCC: r.payoutCC,
+        multiplier: r.multiplier,
+        probability: r.probability,
+        rollValue: r.rollValue,
+        won: r.won,
+        targetSkinId: r.targetSkinId,
+        targetHashName: r.targetHashName,
+        targetImage: r.targetImage,
+        targetRarity: r.targetRarity,
+        endedAt: Date.now(),
+      });
+
+      window.setTimeout(() => {
+        setPhase('idle');
+        setPopped(false);
+        setShattered(false);
+        setRevealResult(null);
+        setSelectedIds([]);
+        setTargetId(null);
+        setActiveMult(null);
+        gaugeRef.current?.reset();
+      }, 3200);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Yükseltme başarısız.');
-      setPendingSourceSnapshot(null);
-      setPendingTargetSnapshot(null);
-    } finally {
-      setBusy(false);
+      setPhase('idle');
+      setPopped(false);
+      setShattered(false);
+      gaugeRef.current?.reset();
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn('[upgrader] spin failed', err);
+      setErrorMsg(message);
+      window.setTimeout(() => setErrorMsg(null), 6000);
     }
-  }, [canUpgrade, session, selectedSource, selectedTarget]);
+  }, [identity, canSpin, source, target, recordStat, inventory, setInventory]);
 
-  // ─── Settle after the dial finishes spinning ─────────────────────────────
+  const ctaLabel = (() => {
+    if (clerkLoaded && isSignedIn !== true) return 'Giriş yap';
+    if (phase === 'spinning') return 'Dönüyor…';
+    if (source === null) return 'Kaynak seç';
+    if (target === null) return 'Hedef seç';
+    if (probability <= 0) return 'Geçersiz hedef';
+    return 'UPGRADE';
+  })();
 
-  const settle = useCallback(() => {
-    if (
-      pendingResult === null ||
-      pendingSourceSnapshot === null ||
-      pendingTargetSnapshot === null ||
-      session === null
-    ) {
-      return;
-    }
-
-    const result = pendingResult;
-    const sourceItem = pendingSourceSnapshot;
-    const targetSkin = pendingTargetSnapshot;
-    const sourceCC = sourceItem.skin.priceCC;
-    const targetCC = BigInt(targetSkin.priceCC);
-
-    // Inventory swap via store primitives — we never touch store internals.
-    // sellInventoryItem(instanceId) removes the item *and* credits its price.
-    // We immediately debit the same amount → net zero, leaving the inventory
-    // mutated correctly. On win we then add the target skin.
-    const credited = sellInventoryItem(sourceItem.instanceId);
-    if (credited !== null) {
-      // Should always succeed since balance was just credited.
-      debit(credited);
-    }
-    if (result.won) {
-      const targetItem = deserialise(targetSkin);
-      addInventoryItem(createInventoryItem(targetItem, 'trade'));
-    }
-
-    // Flash the right outcome on the dial.
-    setDialPhase(result.won ? 'landed-win' : 'landed-loss');
-
-    // Persist stats + history.
-    const stat: UpgraderRoundStat = {
-      roundId: result.roundId,
-      sourceSkinId: sourceItem.skin.id,
-      sourceSkinName: sourceItem.skin.name,
-      sourceSkinRarity: sourceItem.skin.rarity,
-      sourcePriceCC: sourceCC.toString(),
-      targetSkinId: targetSkin.id,
-      targetSkinName: targetSkin.name,
-      targetSkinRarity: targetSkin.rarity,
-      targetPriceCC: targetCC.toString(),
-      multiplier: result.multiplier,
-      probability: result.probability,
-      rollValue: result.rollValue,
-      won: result.won,
-      serverSeedHash: result.serverSeedHash,
-      clientSeed: result.clientSeed,
-      nonce: result.nonce,
-      rngRaw: result.rngRaw,
-      endedAt: result.endedAt,
-    };
-    recordUpgraderStat(stat);
-    recordWalletHistory({
-      roundId: `upgrader-${result.roundId}`,
-      gameType: 'upgrader',
-      caseName: 'Upgrader',
-      wonSkinName: result.won
-        ? `${sourceItem.skin.name} → ${targetSkin.name}`
-        : `Fail · ${sourceItem.skin.name}`,
-      wonSkinRarity: result.won ? targetSkin.rarity : 'consumer',
-      wonSkinPriceCC: result.won ? targetCC.toString() : '0',
-      costCC: sourceCC.toString(),
-      serverSeedHash: result.serverSeedHash,
-      clientSeed: result.clientSeed,
-      nonce: result.nonce,
-      rngRaw: result.rngRaw,
-      endedAt: result.endedAt,
-    });
-
-    if (result.won) {
-      toast.success(`Upgrade başarılı! +${targetSkin.name}`, {
-        description: `${result.multiplier.toFixed(2)}× · ${formatCC(targetCC - sourceCC)} CC kazanç`,
-      });
-    } else {
-      toast.error('Upgrade başarısız', {
-        description: `${(result.probability * 100).toFixed(1)}% şans · −${formatCC(sourceCC)} CC`,
-      });
-    }
-  }, [
-    pendingResult,
-    pendingSourceSnapshot,
-    pendingTargetSnapshot,
-    session,
-    sellInventoryItem,
-    debit,
-    addInventoryItem,
-    recordUpgraderStat,
-    recordWalletHistory,
-  ]);
-
-  const onDialSpinEnd = useCallback(() => {
-    settle();
-  }, [settle]);
-
-  const onReset = useCallback(() => {
-    setDialPhase('idle');
-    setPendingResult(null);
-    setPendingSourceSnapshot(null);
-    setPendingTargetSnapshot(null);
-    setTargetSkinId(null);
-    setError(null);
-  }, []);
-
-  // Auto-clear the landed flash after a moment so the player can play again.
-  useEffect(() => {
-    if (dialPhase !== 'landed-win' && dialPhase !== 'landed-loss') return;
-    const t = setTimeout(() => {
-      onReset();
-    }, 1800);
-    return () => clearTimeout(t);
-  }, [dialPhase, onReset]);
-
-  // ─── Render ──────────────────────────────────────────────────────────────
-
-  const dialRollValue =
-    dialPhase === 'idle' ? null : pendingResult?.rollValue ?? null;
-
-  const noSource = selectedSource === null;
-  const noTarget = selectedTarget === null;
-  const targetTooCheap =
-    selectedSource !== null &&
-    selectedTarget !== null &&
-    BigInt(selectedTarget.priceCC) <= selectedSource.skin.priceCC;
+  const showLoginGate = clerkLoaded && isSignedIn !== true;
+  const showEmptyInventoryGate = clerkLoaded && isSignedIn === true && inventory.length === 0;
 
   return (
-    <section className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <Link
-          href="/"
-          className="inline-flex items-center gap-1 text-sm text-[color:var(--color-label-secondary)] hover:text-[color:var(--color-label-primary)]"
-        >
-          <ChevronLeft className="h-4 w-4" aria-hidden />
-          Tüm oyunlar
-        </Link>
-        <div className="flex items-center gap-2">
-          <Badge size="sm" tone="accent">
-            Upgrader · Solo · Beta
-          </Badge>
-          {session !== null && (
-            <details className="rounded-[--radius-md] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-secondary)] px-3 py-1.5 text-xs">
-              <summary className="flex cursor-pointer items-center gap-1.5 text-[color:var(--color-label-secondary)]">
-                <ShieldCheck
-                  className="h-3.5 w-3.5 text-[color:var(--color-accent)]"
-                  aria-hidden
-                />
-                Provably Fair
-              </summary>
-              <dl className="mt-2 space-y-1 font-mono text-[10px] text-[color:var(--color-label-secondary)]">
-                <div>
-                  <dt className="inline text-[color:var(--color-label-tertiary)]">Hash:</dt>{' '}
-                  <dd className="inline break-all">{session.serverSeedHash}</dd>
+    <InventorySelectionProvider
+      value={{
+        selectedIds: cappedSelectedIds,
+        onSelectionChange: handleSelectionChange,
+        disabled: phase !== 'idle',
+      }}
+    >
+      <div className="upgrader-page">
+        <CrashFX containerRef={boardRef} handleRef={fxRef} />
+
+        <div className="upgrader-page__bg" aria-hidden />
+
+        <div className="upgrader-page__inner">
+          <StepHeader />
+
+          <section className="upgrader-board" ref={boardRef}>
+            <SkinBand
+              side="source"
+              source={source}
+              winChance={probability}
+              popped={popped}
+              shattered={shattered}
+            />
+
+            <div className="upgrader-gaugeCol">
+              <CircularGauge
+                ref={gaugeRef}
+                winProbability={probability}
+                size={320}
+                disabled={target === null}
+                onTick={(cycle) => playChime(cycle)}
+              />
+              <div className="upgrader-gaugeCol__center" aria-live="polite">
+                <div className="upgrader-gaugeCol__pct">
+                  {probability > 0 ? `${(probability * 100).toFixed(2)}%` : '—'}
                 </div>
-                <div>
-                  <dt className="inline text-[color:var(--color-label-tertiary)]">
-                    Nonce:
-                  </dt>{' '}
-                  <dd className="inline tabular-nums">{session.nonce}</dd>
+                <div className="upgrader-gaugeCol__sub">Upgrade chance</div>
+              </div>
+              <div className="upgrader-gaugeCol__balance">
+                {source !== null ? `$${(Number(sourceCC) / 100).toFixed(2)}` : '—'}
+                <small>Kaynak</small>
+              </div>
+
+              {revealResult !== null && phase !== 'spinning' && (
+                <div className="upgrader-gaugeCol__banner" data-won={revealResult.won}>
+                  {revealResult.won
+                    ? `KAZANDIN +${formatNetUsd(revealResult.netCC)}`
+                    : `TUTMADI · ${revealResult.multiplier.toFixed(2)}x`
+                  }
                 </div>
-              </dl>
-            </details>
-          )}
-        </div>
-      </div>
+              )}
 
-      <Card variant="solid" padding="sm" radius="md">
-        <HistoryStrip
-          rounds={upgraderHistory.slice(0, 30)}
-          onSelect={(r) => {
-            setSelectedRound(r);
-            setModalOpen(true);
-          }}
-        />
-      </Card>
+              {errorMsg !== null && (
+                <div className="upgrader-gaugeCol__banner" data-won="false">
+                  HATA · {errorMsg}
+                </div>
+              )}
+            </div>
 
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)_minmax(0,1fr)]">
-        <SourcePicker
-          inventory={inventory}
-          selectedInstanceId={sourceInstanceId}
-          onSelect={setSourceInstanceId}
-          disabled={dialPhase !== 'idle' || busy}
-        />
-
-        <Card
-          variant="glass"
-          padding="md"
-          radius="xl"
-          className="flex flex-col items-center justify-between gap-3"
-        >
-          <div className="flex w-full items-center justify-center gap-3">
-            <SkinPreview
-              skin={selectedSource?.skin ?? null}
-              label="Kaynak"
-              fallback="Envanterden seç"
+            <SkinBand
+              side="target"
+              item={target}
+              multiplier={multiplier}
+              popped={popped}
+              shattered={shattered}
             />
-            <ArrowRight
-              className="h-5 w-5 shrink-0 text-[color:var(--color-label-tertiary)]"
-              aria-hidden
-            />
-            <SkinPreview
-              skin={selectedTarget !== null ? deserialise(selectedTarget) : null}
-              label="Hedef"
-              fallback="Kataloğdan seç"
-            />
-          </div>
+          </section>
 
-          <ProbabilityDisplay
-            probability={probability}
-            multiplier={multiplier}
-            sourcePriceCC={dialSourceCC}
-            targetPriceCC={dialTargetCC}
-          />
+          <section className="upgrader-controls">
+            <div className="upgrader-controls__left">
+              <MultiplierChips
+                selected={activeMult}
+                onSelect={handleSelectMult}
+                disabled={phase === 'spinning' || source === null}
+              />
+              <button
+                type="button"
+                onClick={() => openGlobalSidebar()}
+                disabled={phase !== 'idle'}
+                className="upgrader-sourcePicker"
+              >
+                <PackageOpen size={14} aria-hidden />
+                {source === null ? 'Envanterden kaynak seç' : 'Kaynağı değiştir'}
+              </button>
+            </div>
+            {showLoginGate ? (
+              <Link href="/sign-in?redirect_url=/games/upgrader" className="upgrader-cta">
+                <span className="upgrader-cta__title">GİRİŞ YAP</span>
+                <small className="upgrader-cta__sub">Skin envanterin için</small>
+              </Link>
+            ) : (
+              <button
+                type="button"
+                disabled={!canSpin}
+                onClick={handleSpin}
+                data-phase={phase}
+                className="upgrader-cta"
+              >
+                <span className="upgrader-cta__title">{ctaLabel}</span>
+                {canSpin && (
+                  <small className="upgrader-cta__sub">
+                    ${(Number(sourceCC) / 100).toFixed(2)} · {(probability * 100).toFixed(1)}%
+                  </small>
+                )}
+              </button>
+            )}
+          </section>
 
-          <UpgradeDial
-            probability={probability}
-            phase={dialPhase}
-            rollValue={dialRollValue}
-            spinDurationMs={SPIN_DURATION_MS}
-            onSpinEnd={onDialSpinEnd}
-          />
-
-          <div className="w-full">
-            <Button
-              variant="primary"
-              size="xl"
-              fullWidth
-              loading={busy}
-              disabled={!canUpgrade}
-              onClick={onUpgrade}
-              leftIcon={
-                canUpgrade ? (
-                  <Sparkles className="h-4 w-4" aria-hidden />
-                ) : (
-                  <Lock className="h-4 w-4" aria-hidden />
-                )
-              }
-            >
-              {dialPhase === 'spinning'
-                ? 'Çevriliyor…'
-                : dialPhase === 'landed-win'
-                  ? 'Kazandın!'
-                  : dialPhase === 'landed-loss'
-                    ? 'Kaybettin'
-                    : noSource
-                      ? 'Kaynak skin seç'
-                      : noTarget
-                        ? 'Hedef seç'
-                        : targetTooCheap
-                          ? 'Hedef daha pahalı olmalı'
-                          : 'Upgrade'}
-            </Button>
-            <Text
-              variant="caption"
-              className="mt-1 text-center"
-            >
-              %85 RTP · Maks. %95 şans · House edge yansıtılır
-            </Text>
-          </div>
-
-          {error !== null && (
-            <div className="w-full rounded-[--radius-sm] bg-[color:var(--color-system-red)]/10 px-3 py-2 text-center text-[12px] text-[color:var(--color-system-red)]">
-              {error}
+          {showEmptyInventoryGate && (
+            <div className="upgrader-emptyHint">
+              <PackageOpen size={32} aria-hidden />
+              <h3>Envanterin boş</h3>
+              <p>
+                Upgrade için bir kaynak skinin olmalı. Case açarak veya başka oyunlardan
+                skin kazanarak başla.
+              </p>
+              <Link href="/games/case-opening" className="upgrader-emptyHint__cta">
+                Case aç
+              </Link>
             </div>
           )}
-        </Card>
 
-        <TargetPicker
-          catalogue={catalogue}
-          sourcePriceCC={selectedSource?.skin.priceCC ?? null}
-          selectedSkinId={targetSkinId}
-          onSelect={setTargetSkinId}
-          disabled={dialPhase !== 'idle' || busy}
-        />
+          <SkinPool
+            pool={skinPool}
+            loading={poolLoading}
+            selectedTargetId={targetId}
+            onSelectTarget={handleSelectTarget}
+            sourceCC={sourceCC}
+            maxProbability={MAX_PROBABILITY}
+            houseEdge={HOUSE_EDGE}
+          />
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setMutedState((m) => !m)}
+          className="upgrader-mute"
+          aria-label="Sesi aç/kapat"
+        >
+          {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+        </button>
       </div>
-
-      <div className="grid gap-4 md:grid-cols-2">
-        <PersonalStats />
-        <Card variant="solid" padding="md" radius="lg">
-          <Heading level="headline" as="h3" className="mb-2">
-            Nasıl çalışır?
-          </Heading>
-          <ol className="list-decimal space-y-1.5 pl-5 text-[13px] text-[color:var(--color-label-secondary)]">
-            <li>Envanterinden bir skin seç (kaynak).</li>
-            <li>Kataloğdan daha pahalı bir skin seç (hedef).</li>
-            <li>
-              Şans ={' '}
-              <code className="rounded bg-[color:var(--color-surface-tertiary)] px-1 font-mono text-[11px]">
-                (kaynak / hedef) × 0.85
-              </code>
-              , maksimum %95.
-            </li>
-            <li>
-              Upgrade&apos;e tıkla. Dial döner, yeşil yayda durursa kazanırsın → hedef
-              skin envanterine eklenir. Kırmızıda durursa kaynak skinin kaybolur.
-            </li>
-            <li>
-              Her round HMAC-SHA256 ile imzalı (Provably Fair). Round detayında roll
-              değerini ve formülü görebilirsin.
-            </li>
-          </ol>
-        </Card>
-      </div>
-
-      <RoundDetailModal
-        open={modalOpen}
-        onOpenChange={setModalOpen}
-        round={selectedRound}
-      />
-    </section>
+    </InventorySelectionProvider>
   );
 }
 
-function SkinPreview({
-  skin,
-  label,
-  fallback,
-}: {
-  skin: SkinItem | null;
-  label: string;
-  fallback: string;
-}) {
-  return (
-    <div className="flex w-full max-w-[180px] flex-col items-center gap-1">
-      <div className="text-[10px] font-semibold uppercase tracking-[0.2em] text-[color:var(--color-label-tertiary)]">
-        {label}
-      </div>
-      {skin !== null ? (
-        <>
-          <div className="w-full">
-            <SkinThumbnail skin={skin} size="xs" />
-          </div>
-          <RarityBadge rarity={skin.rarity} size="xs" />
-          <div className="w-full truncate text-center text-[11px] font-medium text-[color:var(--color-label-primary)]">
-            {skin.name}
-          </div>
-          <div className="text-[12px] font-semibold tabular-nums text-[color:var(--color-label-primary)]">
-            {formatCC(skin.priceCC)}{' '}
-            <span className="text-[9px] font-normal text-[color:var(--color-label-tertiary)]">
-              CC
-            </span>
-          </div>
-        </>
-      ) : (
-        <div className="flex aspect-[16/10] w-full items-center justify-center rounded-[--radius-sm] border border-dashed border-[color:var(--color-separator)] px-2 text-center text-[10px] text-[color:var(--color-label-tertiary)]">
-          {fallback}
-        </div>
-      )}
-    </div>
-  );
+function formatNetUsd(cents: bigint): string {
+  const abs = cents < 0n ? -cents : cents;
+  const whole = abs / 100n;
+  const rem = abs % 100n;
+  return `$${whole.toString()}.${rem.toString().padStart(2, '0')}`;
+}
+
+function poolRarityToInventory(r: string): InventoryItem['skin']['rarity'] {
+  switch (r) {
+    case 'milspec': return 'milspec';
+    case 'restricted': return 'restricted';
+    case 'classified': return 'classified';
+    case 'covert':
+    case 'knife':
+    case 'glove':
+      return 'covert';
+    default: return 'restricted';
+  }
 }

@@ -1,18 +1,17 @@
-// contracts game engine. Implements GameEngine<TInput, TResult> from @crazycase/core.
-// PF mapper is exported so the open-source verifier can reproduce outcomes
-// using the same algorithm the server runs.
-export type { ContractsInput, ContractsResult, SkinPoolItem } from './types';
-export { contractsRoll } from './mapper';
+export type {
+  ContractDifficulty,
+  ContractPoolItem,
+  ContractsInput,
+  ContractsResult,
+  DifficultyConfig,
+} from './types';
 export {
-  ContractsEngine,
-  InMemoryPoolRegistry,
-  type ContractsPoolRegistry,
-} from './engine';
-export {
-  RARITY_CHAIN,
-  CONTRACT_INPUT_COUNT,
-  nextRarity,
-  previousRarity,
-} from './rarity-chain';
-export { buildSeedPoolsByRarity, seedPoolsByRarity } from './seed-pools';
+  CONTRACT_DEFAULT_DIFFICULTY,
+  CONTRACT_DIFFICULTIES,
+  CONTRACT_DIFFICULTY_CONFIG,
+  CONTRACT_MAX_INPUTS,
+  CONTRACT_MIN_INPUTS,
+} from './types';
+export { contractRoll, filterPool, outputBand } from './mapper';
+export { ContractsEngine, type ContractsEngineConfig } from './engine';
 export const gameType = 'contracts';

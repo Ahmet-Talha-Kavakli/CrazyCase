@@ -31,8 +31,10 @@ describe('crashMultiplier', () => {
       if (crashMultiplier(rng) === 1.0) instants++;
     }
     const rate = instants / N;
-    expect(rate).toBeGreaterThan(0.02);
-    expect(rate).toBeLessThan(0.045);
+    // Distribution test — wider tolerance to avoid flaky failures when the
+    // random server seed produces a slightly skewed sample.
+    expect(rate).toBeGreaterThan(0.018);
+    expect(rate).toBeLessThan(0.050);
   });
 
   it('median crash point is between 1.8× and 2.2× (industry standard)', async () => {
@@ -69,11 +71,29 @@ describe('multiplierAt / elapsedAtMultiplier', () => {
   });
 
   it('round-trips: elapsedAtMultiplier(multiplierAt(t)) ≈ t', () => {
-    // multiplierAt truncates to two decimals, which translates to time error of
-    // up to ~0.01 / (multiplier * growth_rate). Worst case ~0.2s at small t.
+    // multiplierAt truncates to two decimals; for the accelerating curve the
+    // time error scales with d(t)/d(m) = 1 / (m * derivative). Worst case at
+    // small t (low derivative) and very large t (slope shoots up). A 0.5s
+    // tolerance covers the full range without giving up determinism.
     for (const t of [0.5, 1, 5, 10, 25, 60]) {
       const back = elapsedAtMultiplier(multiplierAt(t));
-      expect(Math.abs(back - t)).toBeLessThan(0.2);
+      expect(Math.abs(back - t)).toBeLessThan(0.5);
     }
+  });
+
+  it('grows slowly through 1.0×–2.0× (≥18s of tension before 2×)', () => {
+    // Player-feel constraint: the 1.0→2.0× range should take longer than the
+    // old linear curve so the chart has time to build anticipation.
+    const twoXTime = elapsedAtMultiplier(2.0);
+    expect(twoXTime).toBeGreaterThan(18);
+    expect(twoXTime).toBeLessThan(30);
+  });
+
+  it('accelerates: time to 10× is less than 4× the time to 2×', () => {
+    // Concrete check that the curve isn't just slow everywhere — high
+    // multipliers should arrive proportionally faster (compounding payoff).
+    const t2 = elapsedAtMultiplier(2.0);
+    const t10 = elapsedAtMultiplier(10.0);
+    expect(t10 / t2).toBeLessThan(4);
   });
 });

@@ -1,685 +1,885 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import Link from 'next/link';
-import { ChevronLeft, Flame, ShieldCheck, Sparkles } from 'lucide-react';
-import { toast } from 'sonner';
 import {
+  MINES_DEFAULT_GRID_SIZE,
+  MINES_DEFAULT_MINES,
   floorMultiplier,
-  MINES_GRID_SIZE,
+  maxMinesFor,
   minesMultiplier,
+  tileCount,
+  type MinesGridSize,
 } from '@crazycase/game-mines';
-import { Card } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
-import { Heading } from '@/components/ui/typography';
 import { useWallet } from '@/lib/store';
-import { useMinesStats, type MinesRoundStat } from '@/lib/mines-stats';
-import { formatCC } from '@/lib/format';
+import { useMinesStats } from '@/lib/mines-stats';
+import { InventorySelectionProvider } from '@/lib/inventory-selection-context';
+import { formatUsd } from '@/lib/format';
+import { CrashFX, type CrashFXHandle } from '../crash/crash-fx';
 import { MinesGrid } from './mines-grid';
-import { BetPanel, type MinesPhase } from './bet-panel';
-import { StatsStrip } from './stats-strip';
-import { HistoryStrip } from './history-strip';
-import { PersonalStats } from './personal-stats';
-import { RoundDetailModal } from './round-detail-modal';
+import type { TileVisual } from './mines-tile';
+import { MinesBetPanel, type BetMode, type PanelPhase } from './bet-panel';
+import { MinesHistoryStrip, type MinesHistoryItem } from './history-strip';
+import { getOrCreateMinesIdentity, type MinesIdentity } from './mines-identity';
+import { playSound, setMuted } from './mines-audio';
+import './mines.css';
 
-interface Session {
-  sessionId: string;
-  serverSeedHash: string;
-  nonce: number;
-}
+const BIG_WIN_MULTIPLIER = 5;
 
-interface StartResponse {
-  roundId: string;
-  mineCount: number;
-  nonce: number;
-  serverSeedHash: string;
-  currentMultiplier: number;
-  nextMultiplier: number;
-  maxMultiplier: number;
-}
-
-interface RevealResponse {
-  roundId: string;
-  tileIndex: number;
-  revealed: number[];
-  isMine: boolean;
-  busted: boolean;
-  safeCount: number;
-  currentMultiplier: number;
-  nextMultiplier: number | null;
-  maxMultiplier: number;
-  mines: number[] | null;
-  clientSeed: string | null;
-  revealedServerSeed: string | null;
-  rngRaw: string | null;
-}
-
-interface CashoutResponse {
-  roundId: string;
-  betCC: string;
-  payoutCC: string;
-  multiplier: number;
-  safeCount: number;
-  mines: number[];
-  revealed: number[];
-  clientSeed: string;
-  revealedServerSeed: string;
-  serverSeedHash: string;
-  nonce: number;
-  rngRaw: string;
+/**
+ * Map server pool rarity (which can include knife/glove) onto the local
+ * inventory rarity enum (covert is the closest fit for the gold-tier slots).
+ */
+function mapPoolRarity(r: string): 'milspec' | 'restricted' | 'classified' | 'covert' {
+  switch (r) {
+    case 'milspec': return 'milspec';
+    case 'restricted': return 'restricted';
+    case 'classified': return 'classified';
+    case 'covert':
+    case 'knife':
+    case 'glove':
+      return 'covert';
+    default: return 'restricted';
+  }
 }
 
 interface ActiveRound {
   roundId: string;
-  betCC: bigint;
+  gridSize: MinesGridSize;
   mineCount: number;
+  betCC: bigint;
+  mode: BetMode;
   revealed: number[];
-  busted: boolean;
-  cashedOut: boolean;
-  knownMines: number[] | null;
-  bustedTile: number | null;
+  visuals: TileVisual[];
   currentMultiplier: number;
   nextMultiplier: number | null;
   maxMultiplier: number;
+  busted: boolean;
+  serverSeedHash: string;
+  clientSeed: string;
   nonce: number;
+  mines: number[] | null;
+  startedAt: number;
+  endedAt: number | null;
+  cashedOut: boolean;
+  finalMultiplier: number;
+  payoutCC: bigint;
+  revealedServerSeed: string | null;
+  rngRaw: string | null;
 }
 
-const DEFAULT_BET = '100';
-const DEFAULT_MINES = 3;
+function emptyVisuals(gridSize: MinesGridSize): TileVisual[] {
+  return Array.from({ length: tileCount(gridSize) }, () => 'closed');
+}
 
 export function MinesRoom() {
   const balanceCC = useWallet((s) => s.balanceCC);
   const initialiseIfNeeded = useWallet((s) => s.initialiseIfNeeded);
   const debit = useWallet((s) => s.debit);
   const credit = useWallet((s) => s.credit);
-  const recordWalletHistory = useWallet((s) => s.recordHistory);
-  const recordMinesStat = useMinesStats((s) => s.recordRound);
-  const history = useMinesStats((s) => s.rounds);
+  const balance = useMemo(() => {
+    try {
+      return BigInt(balanceCC);
+    } catch {
+      return 0n;
+    }
+  }, [balanceCC]);
 
-  const [session, setSession] = useState<Session | null>(null);
-  const [betInput, setBetInput] = useState(DEFAULT_BET);
-  const [mineCount, setMineCount] = useState(DEFAULT_MINES);
-  const [round, setRound] = useState<ActiveRound | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [selectedRound, setSelectedRound] = useState<MinesRoundStat | null>(null);
-  const [modalOpen, setModalOpen] = useState(false);
-
-  const sessionRequested = useRef(false);
-
+  const [identity, setIdentity] = useState<MinesIdentity | null>(null);
   useEffect(() => {
-    initialiseIfNeeded();
+    setIdentity(getOrCreateMinesIdentity());
+    initialiseIfNeeded?.();
   }, [initialiseIfNeeded]);
 
-  useEffect(() => {
-    if (sessionRequested.current) return;
-    sessionRequested.current = true;
-    fetch('/api/games/mines/session/init', { method: 'POST' })
-      .then((r) => r.json() as Promise<Session>)
-      .then(setSession)
-      .catch(() => setError('Provably Fair oturumu açılamadı. Sayfayı yenile.'));
+  const recordStat = useMinesStats((s) => s.recordRound);
+  const localStats = useMinesStats((s) => s.rounds);
+
+  const [, setServerSeedHash] = useState<string | null>(null);
+  const [, setNonce] = useState<number>(0);
+
+  const [round, setRound] = useState<ActiveRound | null>(null);
+  const [phase, setPhase] = useState<PanelPhase>('idle');
+  const [betInput, setBetInput] = useState<string>('1.00');
+  const [mode, setMode] = useState<BetMode>('cc');
+  const [gridSize, setGridSizeState] = useState<MinesGridSize>(MINES_DEFAULT_GRID_SIZE);
+  const [mineCount, setMineCount] = useState<number>(MINES_DEFAULT_MINES);
+  const [muted] = useState<boolean>(false);
+  const [recent, setRecent] = useState<MinesHistoryItem[]>([]);
+  const [shake, setShake] = useState<boolean>(false);
+
+  const inventory = useWallet((s) => s.inventory);
+  const setInventory = useWallet((s) => s.setInventory);
+  const addInventoryItem = useWallet((s) => s.addInventoryItem);
+  const [selectedSkinIds, setSelectedSkinIds] = useState<string[]>([]);
+  const selectedSkinValueCC = useMemo<bigint>(() => {
+    const ids = new Set(selectedSkinIds);
+    return inventory
+      .filter((it) => ids.has(it.instanceId))
+      .reduce<bigint>((sum, it) => sum + it.skin.priceCC, 0n);
+  }, [selectedSkinIds, inventory]);
+  const onClearSkins = useCallback(() => setSelectedSkinIds([]), []);
+
+  const fxRef = useRef<CrashFXHandle | null>(null);
+  const boardRef = useRef<HTMLDivElement | null>(null);
+
+  // Adjust mineCount whenever gridSize changes so it never exceeds the max.
+  const handleChangeGridSize = useCallback((s: MinesGridSize) => {
+    setGridSizeState(s);
+    setMineCount((mc) => Math.min(mc, maxMinesFor(s)));
   }, []);
 
-  const phase: MinesPhase = useMemo(() => {
-    if (round === null) return 'idle';
-    if (round.busted) return 'busted';
-    if (round.cashedOut) return 'cashed';
-    return 'running';
-  }, [round]);
-
-  const balance = BigInt(balanceCC);
-
-  // Derive max multiplier preview based on current mineCount during idle.
-  const idlePreviewMax = useMemo(
-    () => floorMultiplier(minesMultiplier(MINES_GRID_SIZE - mineCount, mineCount)),
-    [mineCount],
-  );
-  const idleNext = useMemo(
-    () => floorMultiplier(minesMultiplier(1, mineCount)),
-    [mineCount],
-  );
-
-  const displayCurrent = round !== null ? round.currentMultiplier : 1.0;
-  const displayNext = round !== null ? round.nextMultiplier : idleNext;
-  const displayMax = round !== null ? round.maxMultiplier : idlePreviewMax;
-  const displayMines = round !== null ? round.mineCount : mineCount;
-  const safeReveals = useMemo(() => {
-    if (round === null) return 0;
-    return round.busted
-      ? round.revealed.length - 1
-      : round.revealed.length;
-  }, [round]);
-
-  const potentialPayoutCC = useMemo(() => {
-    if (round === null) return 0n;
-    return (round.betCC * BigInt(Math.round(round.currentMultiplier * 100))) / 100n;
-  }, [round]);
-
-  const canCashout = phase === 'running' && round !== null && round.revealed.length > 0;
-
-  // ─── Actions ─────────────────────────────────────────────────────────────
-
-  const start = useCallback(async () => {
-    if (session === null || busy) return;
-    if (phase !== 'idle') return;
-    setError(null);
-
-    const bet = parsePositiveBigInt(betInput);
-    if (bet === null) {
-      setError('Geçerli bir bahis miktarı gir.');
-      return;
-    }
-    if (bet < 10n) {
-      setError('En düşük bahis 10 CC.');
-      return;
-    }
-    if (bet > balance) {
-      setError('Yetersiz bakiye.');
-      return;
-    }
-
-    setBusy(true);
-    const debited = debit(bet);
-    if (!debited) {
-      setBusy(false);
-      setError('Bakiye çekilemedi.');
-      return;
-    }
-
-    try {
-      const response = await fetch('/api/games/mines/round/start', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sessionId: session.sessionId, betCC: bet.toString(), mineCount }),
-      });
-      if (!response.ok) {
-        const data = (await response.json().catch(() => ({}))) as { error?: string };
-        throw new Error(data.error ?? `Round başlatılamadı (${response.status})`);
-      }
-      const data = (await response.json()) as StartResponse;
-      setRound({
-        roundId: data.roundId,
-        betCC: bet,
-        mineCount: data.mineCount,
-        revealed: [],
-        busted: false,
-        cashedOut: false,
-        knownMines: null,
-        bustedTile: null,
-        currentMultiplier: data.currentMultiplier,
-        nextMultiplier: data.nextMultiplier,
-        maxMultiplier: data.maxMultiplier,
-        nonce: data.nonce,
-      });
-      setSession((s) => (s !== null ? { ...s, nonce: data.nonce } : s));
-    } catch (err) {
-      credit(bet);
-      setError(err instanceof Error ? err.message : 'Round başlatılamadı.');
-    } finally {
-      setBusy(false);
-    }
-  }, [session, busy, phase, betInput, balance, mineCount, debit, credit]);
-
-  const onTileClick = useCallback(
-    async (index: number) => {
-      if (session === null || round === null || busy) return;
-      if (phase !== 'running') return;
-      if (round.revealed.includes(index)) return;
-
-      setError(null);
-      setBusy(true);
+  // ---- Session init ------------------------------------------------------
+  useEffect(() => {
+    if (identity === null) return;
+    let cancelled = false;
+    void (async () => {
       try {
-        const response = await fetch('/api/games/mines/round/reveal', {
+        // First check if there's a stale active round — if so, rotate the
+        // session so we start fresh. Server keeps unfinished rounds across
+        // page reloads, but the UI has no way to restore mid-round state, so
+        // it would deadlock on the next start.
+        const probe = await fetch('/api/games/mines/session/init', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
-            sessionId: session.sessionId,
-            roundId: round.roundId,
-            tileIndex: index,
+            clientPlayerId: identity.playerId,
+            clientUsername: identity.username,
           }),
         });
-        if (!response.ok) {
-          const data = (await response.json().catch(() => ({}))) as { error?: string };
-          throw new Error(data.error ?? `Reveal reddedildi (${response.status})`);
-        }
-        const data = (await response.json()) as RevealResponse;
-        setRound((prev) =>
-          prev === null
-            ? prev
-            : {
-                ...prev,
-                revealed: data.revealed,
-                busted: data.busted,
-                knownMines: data.busted ? data.mines : null,
-                bustedTile: data.busted ? index : null,
-                currentMultiplier: data.currentMultiplier,
-                nextMultiplier: data.nextMultiplier,
-                maxMultiplier: data.maxMultiplier,
-              },
-        );
+        if (!probe.ok) return;
+        const probeJson = (await probe.json()) as {
+          ok: boolean;
+          session?: {
+            serverSeedHash: string;
+            clientSeed: string;
+            nonce: number;
+            hasActiveRound: boolean;
+          };
+        };
+        if (cancelled || !probeJson.session) return;
 
-        if (data.busted && data.mines !== null && data.clientSeed !== null && data.revealedServerSeed !== null && data.rngRaw !== null) {
-          settleBust({
-            betCC: round.betCC,
-            mineCount: round.mineCount,
-            revealed: data.revealed,
-            mines: data.mines,
-            nonce: round.nonce,
-            clientSeed: data.clientSeed,
-            revealedServerSeed: data.revealedServerSeed,
-            serverSeedHash: session.serverSeedHash,
-            rngRaw: data.rngRaw,
-            roundId: round.roundId,
+        let session = probeJson.session;
+        if (session.hasActiveRound) {
+          const rot = await fetch('/api/games/mines/session/init', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              clientPlayerId: identity.playerId,
+              clientUsername: identity.username,
+              rotate: true,
+            }),
           });
+          if (rot.ok) {
+            const rj = (await rot.json()) as { session?: typeof session };
+            if (rj.session) session = rj.session;
+          }
         }
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Tile açılamadı.');
-      } finally {
-        setBusy(false);
+        setServerSeedHash(session.serverSeedHash);
+        setNonce(session.nonce);
+      } catch {
+        /* ignore */
       }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [identity]);
+
+  const refreshRecent = useCallback(async () => {
+    if (identity === null) return;
+    try {
+      const url = `/api/games/mines/recent?limit=20&clientPlayerId=${encodeURIComponent(identity.playerId)}`;
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) return;
+      const json = (await res.json()) as {
+        rounds?: Array<{
+          roundId: string;
+          multiplier: number;
+          mineCount: number;
+          busted: boolean;
+        }>;
+      };
+      if (Array.isArray(json.rounds)) {
+        setRecent(
+          json.rounds.map((r) => ({
+            roundId: r.roundId,
+            multiplier: r.multiplier,
+            busted: r.busted,
+            mineCount: r.mineCount,
+          })),
+        );
+      }
+    } catch {
+      /* ignore */
+    }
+  }, [identity]);
+
+  useEffect(() => {
+    void refreshRecent();
+  }, [refreshRecent]);
+
+  useEffect(() => {
+    setMuted(muted);
+  }, [muted]);
+
+  const buildVisuals = useCallback(
+    (gs: MinesGridSize, revealed: number[], mines: number[] | null): TileVisual[] => {
+      const T = tileCount(gs);
+      const v: TileVisual[] = Array.from({ length: T }, () => 'closed');
+      const revealedSet = new Set(revealed);
+      const mineSet = new Set(mines ?? []);
+      const lastRevealed: number =
+        revealed.length > 0 ? (revealed[revealed.length - 1] ?? -1) : -1;
+      const busted = mines !== null && mineSet.has(lastRevealed);
+      for (let i = 0; i < T; i++) {
+        if (revealedSet.has(i)) {
+          if (mineSet.has(i)) {
+            v[i] = 'mine-hit';
+          } else {
+            v[i] = i === lastRevealed && !busted ? 'safe-fresh' : 'safe';
+          }
+        } else if (mines !== null && mineSet.has(i)) {
+          v[i] = 'mine-hidden';
+        } else if (mines !== null) {
+          v[i] = 'safe-unrevealed';
+        } else {
+          v[i] = 'closed';
+        }
+      }
+      return v;
     },
-    [session, round, busy, phase],
+    [],
   );
 
-  const cashout = useCallback(async () => {
-    if (session === null || round === null || busy) return;
-    if (!canCashout) return;
-    setError(null);
-    setBusy(true);
+  // ---- Start -------------------------------------------------------------
+  const handleStart = useCallback(async () => {
+    if (identity === null) return;
+    // Settle ekranında da yeni round başlatılabilsin (kullanıcı sabırsız).
+    if (phase !== 'idle' && phase !== 'settled-win' && phase !== 'settled-bust') return;
+
+    const betCC = mode === 'skin' ? selectedSkinValueCC : (parseUsdInput(betInput) ?? 0n);
+    const sourceInventoryId = mode === 'skin' ? (selectedSkinIds[0] ?? null) : null;
+
+    if (mode === 'cc') {
+      if (betCC < 10n) return;
+      if (betCC > balance) return;
+      if (!debit(betCC)) return;
+    } else if (sourceInventoryId === null) {
+      return;
+    }
+
+    setPhase('placing');
+    playSound('tile-press');
+
     try {
-      const response = await fetch('/api/games/mines/round/cashout', {
+      const res = await fetch('/api/games/mines/round/start', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          sessionId: session.sessionId,
-          roundId: round.roundId,
+          mode,
+          betCC: mode === 'cc' ? betCC.toString() : undefined,
+          sourceInventoryId: mode === 'skin' ? sourceInventoryId : undefined,
+          gridSize,
+          mineCount,
+          clientPlayerId: identity.playerId,
+          clientUsername: identity.username,
         }),
       });
-      if (!response.ok) {
-        const data = (await response.json().catch(() => ({}))) as { error?: string };
-        throw new Error(data.error ?? `Cashout reddedildi (${response.status})`);
+      if (!res.ok) {
+        const json = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(json.error ?? 'Round başlatılamadı');
       }
-      const data = (await response.json()) as CashoutResponse;
-      const payout = BigInt(data.payoutCC);
-      credit(payout);
-      setRound((prev) =>
-        prev === null
-          ? prev
-          : {
-              ...prev,
-              cashedOut: true,
-              knownMines: data.mines,
-              currentMultiplier: data.multiplier,
-              nextMultiplier: null,
-            },
-      );
-      settleCashout({
-        betCC: round.betCC,
-        mineCount: round.mineCount,
-        multiplier: data.multiplier,
-        revealed: data.revealed,
-        mines: data.mines,
-        nonce: data.nonce,
-        clientSeed: data.clientSeed,
-        revealedServerSeed: data.revealedServerSeed,
-        serverSeedHash: data.serverSeedHash,
-        rngRaw: data.rngRaw,
-        payoutCC: payout,
-        roundId: data.roundId,
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Cashout başarısız.');
-    } finally {
-      setBusy(false);
-    }
-  }, [session, round, busy, canCashout, credit]);
+      const json = (await res.json()) as {
+        ok: boolean;
+        round: {
+          roundId: string;
+          gridSize: MinesGridSize;
+          mineCount: number;
+          mode: BetMode;
+          betCC: string;
+          nonce: number;
+          serverSeedHash: string;
+          clientSeed: string;
+          currentMultiplier: number;
+          nextMultiplier: number;
+          maxMultiplier: number;
+        };
+      };
+      const r = json.round;
+      const stake = BigInt(r.betCC);
 
-  const reset = useCallback(() => {
+      // Skin mode: the server already DELETEd the source inventory row.
+      // Drop it from the local store so the sidebar updates immediately.
+      if (mode === 'skin' && sourceInventoryId !== null) {
+        setInventory(inventory.filter((it) => it.instanceId !== sourceInventoryId));
+        setSelectedSkinIds([]);
+      }
+
+      setRound({
+        roundId: r.roundId,
+        gridSize: r.gridSize,
+        mineCount: r.mineCount,
+        betCC: stake,
+        mode: r.mode,
+        revealed: [],
+        visuals: emptyVisuals(r.gridSize),
+        currentMultiplier: r.currentMultiplier,
+        nextMultiplier: r.nextMultiplier,
+        maxMultiplier: r.maxMultiplier,
+        busted: false,
+        serverSeedHash: r.serverSeedHash,
+        clientSeed: r.clientSeed,
+        nonce: r.nonce,
+        mines: null,
+        startedAt: Date.now(),
+        endedAt: null,
+        cashedOut: false,
+        finalMultiplier: 0,
+        payoutCC: 0n,
+        revealedServerSeed: null,
+        rngRaw: null,
+      });
+      setServerSeedHash(r.serverSeedHash);
+      setNonce(r.nonce);
+      setPhase('running');
+      playSound('round-start');
+    } catch (err) {
+      if (mode === 'cc' && betCC > 0n) credit(betCC);
+      setPhase('idle');
+      console.warn('[mines] start failed', err);
+    }
+  }, [identity, phase, mode, betInput, balance, debit, credit, gridSize, mineCount, selectedSkinIds, selectedSkinValueCC, inventory, setInventory]);
+
+  // ---- Settled dismiss ---------------------------------------------------
+  // Sonuç ekranı (settled-win / settled-bust) 2.5sn duruyor. Kullanıcı
+  // beklemek istemezse: tile'a tıkla, ESC, veya bet panel'deki "Oyna" → dismiss.
+  const dismissSettled = useCallback(() => {
+    setPhase((p) => (p === 'settled-win' || p === 'settled-bust' ? 'idle' : p));
     setRound(null);
-    setError(null);
   }, []);
 
-  // ─── Settle helpers (record stats + history + toast) ─────────────────────
+  useEffect(() => {
+    if (phase !== 'settled-win' && phase !== 'settled-bust') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') dismissSettled();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [phase, dismissSettled]);
 
-  const settleBust = useCallback(
-    (args: {
-      betCC: bigint;
-      mineCount: number;
-      revealed: number[];
-      mines: number[];
-      nonce: number;
-      clientSeed: string;
-      revealedServerSeed: string;
-      serverSeedHash: string;
-      rngRaw: string;
-      roundId: string;
-    }) => {
-      const safeReveals = Math.max(0, args.revealed.length - 1);
-      const stat: MinesRoundStat = {
-        roundId: args.roundId,
-        betCC: args.betCC.toString(),
-        payoutCC: '0',
-        multiplier: 1.0,
-        mineCount: args.mineCount,
-        safeReveals,
-        busted: true,
-        serverSeedHash: args.serverSeedHash,
-        revealedServerSeed: args.revealedServerSeed,
-        clientSeed: args.clientSeed,
-        nonce: args.nonce,
-        rngRaw: args.rngRaw,
-        mines: args.mines,
-        revealed: args.revealed,
-        endedAt: Date.now(),
-      };
-      recordMinesStat(stat);
-      recordWalletHistory({
-        roundId: `mines-${args.roundId}`,
-        gameType: 'mines',
-        caseName: 'Mines',
-        wonSkinName: `Bust · ${args.mineCount} mayın · ${safeReveals} safe`,
-        wonSkinRarity: 'classified',
-        wonSkinPriceCC: '0',
-        costCC: args.betCC.toString(),
-        serverSeedHash: args.serverSeedHash,
-        clientSeed: args.clientSeed,
-        nonce: args.nonce,
-        rngRaw: args.rngRaw,
-        endedAt: Date.now(),
-      });
-      toast.error('Mayın!', {
-        description: `−${formatCC(args.betCC)} CC · ${safeReveals} güvenli`,
-        icon: <Flame className="h-4 w-4 text-[color:var(--color-system-red)]" aria-hidden />,
-      });
-    },
-    [recordMinesStat, recordWalletHistory],
-  );
+  // ---- Reveal ------------------------------------------------------------
+  const handleReveal = useCallback(
+    async (tileIndex: number) => {
+      if (identity === null || round === null) return;
+      if (phase !== 'running') return;
+      if (round.revealed.includes(tileIndex)) return;
 
-  const settleCashout = useCallback(
-    (args: {
-      betCC: bigint;
-      mineCount: number;
-      multiplier: number;
-      revealed: number[];
-      mines: number[];
-      nonce: number;
-      clientSeed: string;
-      revealedServerSeed: string;
-      serverSeedHash: string;
-      rngRaw: string;
-      payoutCC: bigint;
-      roundId: string;
-    }) => {
-      const stat: MinesRoundStat = {
-        roundId: args.roundId,
-        betCC: args.betCC.toString(),
-        payoutCC: args.payoutCC.toString(),
-        multiplier: args.multiplier,
-        mineCount: args.mineCount,
-        safeReveals: args.revealed.length,
-        busted: false,
-        serverSeedHash: args.serverSeedHash,
-        revealedServerSeed: args.revealedServerSeed,
-        clientSeed: args.clientSeed,
-        nonce: args.nonce,
-        rngRaw: args.rngRaw,
-        mines: args.mines,
-        revealed: args.revealed,
-        endedAt: Date.now(),
-      };
-      recordMinesStat(stat);
-      recordWalletHistory({
-        roundId: `mines-${args.roundId}`,
-        gameType: 'mines',
-        caseName: 'Mines',
-        wonSkinName: `Cashed · ${args.multiplier.toFixed(2)}× · ${args.revealed.length} safe`,
-        wonSkinRarity: 'covert',
-        wonSkinPriceCC: args.payoutCC.toString(),
-        costCC: args.betCC.toString(),
-        serverSeedHash: args.serverSeedHash,
-        clientSeed: args.clientSeed,
-        nonce: args.nonce,
-        rngRaw: args.rngRaw,
-        endedAt: Date.now(),
-      });
-      const net = args.payoutCC - args.betCC;
-      if (net > 0n) {
-        toast.success(`Çekildin · ${args.multiplier.toFixed(2)}×`, {
-          description: `+${formatCC(net)} CC kazandın`,
+      playSound('tile-press');
+
+      try {
+        const res = await fetch('/api/games/mines/round/reveal', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            roundId: round.roundId,
+            tileIndex,
+            clientPlayerId: identity.playerId,
+          }),
         });
-      } else {
-        toast(`Çekildin · ${args.multiplier.toFixed(2)}×`, {
-          description: `${formatCC(net)} CC`,
+        if (!res.ok) {
+          const json = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(json.error ?? 'Reveal başarısız');
+        }
+        const json = (await res.json()) as {
+          ok: boolean;
+          reveal: {
+            tileIndex: number;
+            isMine: boolean;
+            busted: boolean;
+            revealed: number[];
+            safeReveals: number;
+            currentMultiplier: number;
+            nextMultiplier: number | null;
+            maxMultiplier: number;
+            potentialPayoutCC: string;
+            mines: number[] | null;
+            serverSeed: string | null;
+            clientSeed: string | null;
+            rngRaw: string | null;
+            nonce: number | null;
+            autoCashout: {
+              payoutCC: string;
+              multiplier: number;
+              safeReveals: number;
+              gridSize: MinesGridSize;
+              mineCount: number;
+              mines: number[];
+              revealed: number[];
+              wonSkin: {
+                id: string;
+                inventoryId: string;
+                name: string;
+                imageUrl: string;
+                rarity: string;
+                priceCC: string;
+              } | null;
+              serverSeed: string;
+              serverSeedHash: string;
+              clientSeed: string;
+              rngRaw: string;
+              nonce: number;
+              newServerSeedHash: string;
+              newClientSeed: string;
+              newNonce: number;
+            } | null;
+          };
+        };
+        const r = json.reveal;
+
+        setRound((prev) => {
+          if (prev === null) return prev;
+          return {
+            ...prev,
+            revealed: r.revealed,
+            currentMultiplier: r.currentMultiplier,
+            nextMultiplier: r.nextMultiplier,
+            maxMultiplier: r.maxMultiplier,
+            busted: r.busted,
+            mines: r.mines,
+            visuals: buildVisuals(prev.gridSize, r.revealed, r.mines),
+            endedAt: r.busted ? Date.now() : prev.endedAt,
+            revealedServerSeed: r.serverSeed ?? prev.revealedServerSeed,
+            rngRaw: r.rngRaw ?? prev.rngRaw,
+          };
         });
+
+        if (r.busted) {
+          playSound('bomb');
+          fxRef.current?.flashCrash();
+          fxRef.current?.shakeScreen('hard');
+          setShake(true);
+          window.setTimeout(() => setShake(false), 600);
+
+          setPhase('settled-bust');
+          if (round !== null) {
+            recordStat({
+              roundId: round.roundId,
+              betCC: round.betCC.toString(),
+              payoutCC: '0',
+              multiplier: 0,
+              mineCount: round.mineCount,
+              safeReveals: r.safeReveals,
+              busted: true,
+              cashedOut: false,
+              serverSeedHash: round.serverSeedHash,
+              revealedServerSeed: r.serverSeed ?? '',
+              clientSeed: r.clientSeed ?? round.clientSeed,
+              nonce: r.nonce ?? round.nonce,
+              rngRaw: r.rngRaw ?? '',
+              mines: r.mines ?? [],
+              revealed: r.revealed,
+              endedAt: Date.now(),
+            });
+          }
+          void refreshRecent();
+          window.setTimeout(() => {
+            setPhase((p) => (p === 'settled-bust' ? 'idle' : p));
+            setRound((r) => (r !== null && r.busted ? null : r));
+          }, 2500);
+        } else {
+          playSound('gem', { safeCount: r.safeReveals });
+          const board = boardRef.current;
+          if (board) {
+            const rect = board.getBoundingClientRect();
+            fxRef.current?.floatDelta({
+              text: `${r.currentMultiplier.toFixed(2)}×`,
+              x: rect.left + rect.width / 2,
+              y: rect.top + rect.height / 2 - 20,
+              color: r.currentMultiplier >= 2 ? '#22d3ee' : '#5eead4',
+            });
+          }
+
+          // Auto-cashout: son safe tile açıldı, server otomatik kapadı.
+          if (r.autoCashout !== null && round !== null) {
+            const c = r.autoCashout;
+            const payout = BigInt(c.payoutCC);
+            if (round.mode === 'cc') credit(payout);
+            if (round.mode === 'skin' && c.wonSkin !== null) {
+              addInventoryItem({
+                instanceId: c.wonSkin.inventoryId,
+                skin: {
+                  id: c.wonSkin.id,
+                  weapon: c.wonSkin.name.split(' | ')[0] ?? '',
+                  name: c.wonSkin.name.split(' | ')[1]?.split(' (')[0] ?? c.wonSkin.name,
+                  rarity: mapPoolRarity(c.wonSkin.rarity),
+                  exterior: 'FT',
+                  priceCC: BigInt(c.wonSkin.priceCC),
+                  imageUrl: c.wonSkin.imageUrl,
+                },
+                acquiredAt: Date.now(),
+                source: 'trade',
+              });
+            }
+
+            setRound((prev) => {
+              if (prev === null) return prev;
+              return {
+                ...prev,
+                cashedOut: true,
+                finalMultiplier: c.multiplier,
+                payoutCC: payout,
+                mines: c.mines,
+                visuals: buildVisuals(prev.gridSize, c.revealed, c.mines),
+                revealedServerSeed: c.serverSeed,
+                rngRaw: c.rngRaw,
+                endedAt: Date.now(),
+              };
+            });
+
+            playSound('cashout');
+            fxRef.current?.flashWin();
+            if (board) {
+              const rect = board.getBoundingClientRect();
+              if (c.multiplier >= BIG_WIN_MULTIPLIER) {
+                playSound('big-win');
+                fxRef.current?.fireConfetti({
+                  x: rect.left + rect.width / 2,
+                  y: rect.top + rect.height / 3,
+                  intensity: 1.4,
+                });
+              } else {
+                fxRef.current?.fireConfetti({
+                  x: rect.left + rect.width / 2,
+                  y: rect.top + rect.height / 3,
+                  intensity: 0.6,
+                });
+              }
+            }
+
+            recordStat({
+              roundId: round.roundId,
+              betCC: round.betCC.toString(),
+              payoutCC: payout.toString(),
+              multiplier: c.multiplier,
+              mineCount: c.mineCount,
+              safeReveals: c.safeReveals,
+              busted: false,
+              cashedOut: true,
+              serverSeedHash: round.serverSeedHash,
+              revealedServerSeed: c.serverSeed,
+              clientSeed: c.clientSeed,
+              nonce: c.nonce,
+              rngRaw: c.rngRaw,
+              mines: c.mines,
+              revealed: c.revealed,
+              endedAt: Date.now(),
+            });
+
+            setServerSeedHash(c.newServerSeedHash);
+            setNonce(c.newNonce);
+            setPhase('settled-win');
+            void refreshRecent();
+            window.setTimeout(() => {
+              setPhase((p) => (p === 'settled-win' ? 'idle' : p));
+              setRound((rr) => (rr !== null && rr.cashedOut ? null : rr));
+            }, 2500);
+          }
+        }
+      } catch (err) {
+        console.warn('[mines] reveal failed', err);
       }
     },
-    [recordMinesStat, recordWalletHistory],
+    [identity, round, phase, buildVisuals, recordStat, refreshRecent, credit, addInventoryItem],
   );
 
-  // ─── Render ──────────────────────────────────────────────────────────────
+  // ---- Cashout -----------------------------------------------------------
+  const handleCashout = useCallback(async () => {
+    if (identity === null || round === null) return;
+    if (phase !== 'running') return;
+    if (round.revealed.length === 0) return;
+    setPhase('cashing-out');
 
-  const overlayLabel =
-    phase === 'busted'
-      ? 'PATLADI'
-      : phase === 'cashed'
-        ? `ÇEKILDIN · ${round?.currentMultiplier.toFixed(2)}×`
-        : phase === 'running'
-          ? round?.revealed.length === 0
-            ? 'BIR KARE SEÇ'
-            : 'AKTIVE'
-          : 'YENI ROUND';
-  const overlayColor =
-    phase === 'busted'
-      ? 'var(--color-system-red)'
-      : phase === 'cashed'
-        ? 'var(--color-system-green)'
-        : phase === 'running'
-          ? 'var(--color-label-primary)'
-          : 'var(--color-label-secondary)';
+    try {
+      const res = await fetch('/api/games/mines/round/cashout', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          roundId: round.roundId,
+          clientPlayerId: identity.playerId,
+        }),
+      });
+      if (!res.ok) {
+        const json = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(json.error ?? 'Cashout başarısız');
+      }
+      const json = (await res.json()) as {
+        ok: boolean;
+        cashout: {
+          payoutCC: string;
+          multiplier: number;
+          safeReveals: number;
+          gridSize: MinesGridSize;
+          mineCount: number;
+          mines: number[];
+          revealed: number[];
+          wonSkin: {
+            id: string;
+            inventoryId: string;
+            name: string;
+            imageUrl: string;
+            rarity: string;
+            priceCC: string;
+          } | null;
+          serverSeed: string;
+          serverSeedHash: string;
+          clientSeed: string;
+          rngRaw: string;
+          nonce: number;
+          newServerSeedHash: string;
+          newClientSeed: string;
+          newNonce: number;
+        };
+      };
+      const c = json.cashout;
+      const payout = BigInt(c.payoutCC);
+      if (round.mode === 'cc') credit(payout);
+      if (round.mode === 'skin' && c.wonSkin !== null) {
+        addInventoryItem({
+          instanceId: c.wonSkin.inventoryId,
+          skin: {
+            id: c.wonSkin.id,
+            weapon: c.wonSkin.name.split(' | ')[0] ?? '',
+            name: c.wonSkin.name.split(' | ')[1]?.split(' (')[0] ?? c.wonSkin.name,
+            rarity: mapPoolRarity(c.wonSkin.rarity),
+            exterior: 'FT',
+            priceCC: BigInt(c.wonSkin.priceCC),
+            imageUrl: c.wonSkin.imageUrl,
+          },
+          acquiredAt: Date.now(),
+          source: 'trade',
+        });
+      }
+
+      setRound((prev) => {
+        if (prev === null) return prev;
+        return {
+          ...prev,
+          cashedOut: true,
+          finalMultiplier: c.multiplier,
+          payoutCC: payout,
+          mines: c.mines,
+          visuals: buildVisuals(prev.gridSize, c.revealed, c.mines),
+          revealedServerSeed: c.serverSeed,
+          rngRaw: c.rngRaw,
+          endedAt: Date.now(),
+        };
+      });
+
+      playSound('cashout');
+      fxRef.current?.flashWin();
+      const board = boardRef.current;
+      if (board) {
+        const rect = board.getBoundingClientRect();
+        if (c.multiplier >= BIG_WIN_MULTIPLIER) {
+          playSound('big-win');
+          fxRef.current?.fireConfetti({
+            x: rect.left + rect.width / 2,
+            y: rect.top + rect.height / 3,
+            intensity: 1.4,
+          });
+        } else {
+          fxRef.current?.fireConfetti({
+            x: rect.left + rect.width / 2,
+            y: rect.top + rect.height / 3,
+            intensity: 0.6,
+          });
+        }
+      }
+
+      recordStat({
+        roundId: round.roundId,
+        betCC: round.betCC.toString(),
+        payoutCC: payout.toString(),
+        multiplier: c.multiplier,
+        mineCount: c.mineCount,
+        safeReveals: c.safeReveals,
+        busted: false,
+        cashedOut: true,
+        serverSeedHash: round.serverSeedHash,
+        revealedServerSeed: c.serverSeed,
+        clientSeed: c.clientSeed,
+        nonce: c.nonce,
+        rngRaw: c.rngRaw,
+        mines: c.mines,
+        revealed: c.revealed,
+        endedAt: Date.now(),
+      });
+
+      setServerSeedHash(c.newServerSeedHash);
+      setNonce(c.newNonce);
+      setPhase('settled-win');
+      void refreshRecent();
+      window.setTimeout(() => {
+        setPhase((p) => (p === 'settled-win' ? 'idle' : p));
+        setRound((r) => (r !== null && r.cashedOut ? null : r));
+      }, 2500);
+    } catch (err) {
+      setPhase('running');
+      console.warn('[mines] cashout failed', err);
+    }
+  }, [identity, round, phase, credit, buildVisuals, recordStat, refreshRecent, addInventoryItem]);
+
+  // ---- Render ------------------------------------------------------------
+  const effectiveRecent: MinesHistoryItem[] =
+    recent.length > 0
+      ? recent
+      : localStats.slice(0, 30).map((r) => ({
+          roundId: r.roundId,
+          multiplier: r.multiplier,
+          busted: r.busted,
+          mineCount: r.mineCount,
+        }));
+  const activeGridSize: MinesGridSize = round?.gridSize ?? gridSize;
+  const visuals = round?.visuals ?? emptyVisuals(activeGridSize);
+  const interactive = phase === 'running' && round !== null && !round.busted;
+
+  const currentMult = round?.currentMultiplier ?? 1;
+  const safeReveals = round?.revealed.length ?? 0;
+  const potential = round
+    ? (round.betCC * BigInt(Math.round(currentMult * 100))) / 100n
+    : 0n;
+
+  const stagger = useMemo(() => {
+    if (round?.mines === null || round?.busted !== true) return undefined;
+    const gs = round.gridSize;
+    const T = tileCount(gs);
+    const last: number =
+      round.revealed.length > 0 ? (round.revealed[round.revealed.length - 1] ?? -1) : -1;
+    return Array.from({ length: T }, (_, i) => {
+      if (i === last) return 0;
+      const lx = last % gs;
+      const ly = Math.floor(last / gs);
+      const x = i % gs;
+      const y = Math.floor(i / gs);
+      const d = Math.abs(x - lx) + Math.abs(y - ly);
+      return 80 + d * 60;
+    });
+  }, [round?.gridSize, round?.mines, round?.busted, round?.revealed]);
 
   return (
-    <section className="space-y-4">
-      <style>{`
-        @keyframes mines-pop {
-          0%   { transform: scale(0.7); opacity: 0; }
-          70%  { transform: scale(1.06); opacity: 1; }
-          100% { transform: scale(1); opacity: 1; }
-        }
-        @keyframes mines-shake {
-          0%, 100% { transform: translate(0, 0); }
-          20% { transform: translate(-2px, 1px); }
-          40% { transform: translate(2px, -1px); }
-          60% { transform: translate(-1px, 2px); }
-          80% { transform: translate(1px, -2px); }
-        }
-        @keyframes mines-pulse-num {
-          0% { transform: scale(1); }
-          40% { transform: scale(1.08); }
-          100% { transform: scale(1); }
-        }
-        .mines-num {
-          animation: mines-pulse-num 240ms ease-out;
-        }
-      `}</style>
+    <InventorySelectionProvider
+      value={{
+        selectedIds: selectedSkinIds,
+        onSelectionChange: (ids) => setSelectedSkinIds(ids.slice(0, 1)),
+        disabled: phase !== 'idle' || mode !== 'skin',
+      }}
+    >
+    <div className="mines-page">
+      <header className="mines-page__header">
+        <h1>Mines</h1>
+      </header>
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <Link
-          href="/"
-          className="inline-flex items-center gap-1 text-sm text-[color:var(--color-label-secondary)] hover:text-[color:var(--color-label-primary)]"
+      <div className="mines-page__body">
+        <aside className="mines-page__sidebar">
+          <MinesBetPanel
+            mode={mode}
+            onChangeMode={setMode}
+            betInput={betInput}
+            onChangeBetInput={setBetInput}
+            balanceCC={balance}
+            gridSize={gridSize}
+            onChangeGridSize={handleChangeGridSize}
+            mineCount={mineCount}
+            onChangeMineCount={setMineCount}
+            phase={phase}
+            safeReveals={safeReveals}
+            currentMultiplier={currentMult}
+            potentialPayoutCC={potential}
+            onStart={handleStart}
+            onCashout={handleCashout}
+            selectedSkinCount={selectedSkinIds.length}
+            selectedSkinValueCC={selectedSkinValueCC}
+            onClearSkins={onClearSkins}
+          />
+        </aside>
+
+        <section
+          className="mines-page__board"
+          ref={boardRef}
+          onClick={
+            phase === 'settled-win' || phase === 'settled-bust'
+              ? dismissSettled
+              : undefined
+          }
         >
-          <ChevronLeft className="h-4 w-4" aria-hidden />
-          Tüm oyunlar
-        </Link>
-        <div className="flex items-center gap-2">
-          <Badge size="sm" tone="accent">
-            Mines · Solo · Beta
-          </Badge>
-          {session !== null && (
-            <details className="rounded-[--radius-md] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-secondary)] px-3 py-1.5 text-xs">
-              <summary className="flex cursor-pointer items-center gap-1.5 text-[color:var(--color-label-secondary)]">
-                <ShieldCheck className="h-3.5 w-3.5 text-[color:var(--color-accent)]" aria-hidden />
-                Provably Fair
-              </summary>
-              <dl className="mt-2 space-y-1 font-mono text-[10px] text-[color:var(--color-label-secondary)]">
-                <div>
-                  <dt className="inline text-[color:var(--color-label-tertiary)]">Hash:</dt>{' '}
-                  <dd className="inline break-all">{session.serverSeedHash}</dd>
-                </div>
-                <div>
-                  <dt className="inline text-[color:var(--color-label-tertiary)]">Nonce:</dt>{' '}
-                  <dd className="inline tabular-nums">{session.nonce}</dd>
-                </div>
-              </dl>
-            </details>
-          )}
-        </div>
-      </div>
-
-      <Card variant="solid" padding="sm" radius="md">
-        <HistoryStrip
-          rounds={history.slice(0, 30)}
-          onSelect={(r) => {
-            setSelectedRound(r);
-            setModalOpen(true);
-          }}
-        />
-      </Card>
-
-      <StatsStrip
-        currentMultiplier={displayCurrent}
-        nextMultiplier={displayNext}
-        safeReveals={safeReveals}
-        mineCount={displayMines}
-        maxMultiplier={displayMax}
-      />
-
-      <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
-        <Card variant="glass" padding="none" radius="xl" className="flex flex-col overflow-hidden">
-          <div className="relative grid gap-4 p-4 sm:p-6 md:grid-cols-[1fr_180px] md:items-center">
-            <div className="mx-auto w-full max-w-[440px]">
-              <MinesGrid
-                revealed={round?.revealed ?? []}
-                knownMines={round?.knownMines ?? null}
-                bustedTile={round?.bustedTile ?? null}
-                interactive={phase === 'running' && !busy}
-                showAllMines={phase === 'busted' || phase === 'cashed'}
-                onTileClick={onTileClick}
-              />
+          <div className="mines-board-shell">
+            <div className="mines-board-stats">
+              <div>
+                <span className="mines-board-stats__label">Kat</span>
+                <span className="mines-board-stats__row">
+                  <span className="mines-board-stats__value">
+                    {(round ? currentMult : 1).toFixed(2)}×
+                  </span>
+                  {(() => {
+                    const gs = round?.gridSize ?? gridSize;
+                    const mc = round?.mineCount ?? mineCount;
+                    const nextSafe = (round ? round.revealed.length : 0) + 1;
+                    const maxSafe = gs * gs - mc;
+                    if (nextSafe > maxSafe) return null;
+                    const next =
+                      round?.nextMultiplier ??
+                      floorMultiplier(minesMultiplier(nextSafe, mc, gs));
+                    return (
+                      <span className="mines-board-stats__next">
+                        → {next.toFixed(2)}×
+                      </span>
+                    );
+                  })()}
+                </span>
+              </div>
+              <div>
+                <span className="mines-board-stats__label">Kazanç</span>
+                <span className="mines-board-stats__value mines-board-stats__value--accent">
+                  {formatUsd(potential)}
+                </span>
+              </div>
             </div>
 
-            <div className="flex flex-col items-center justify-center gap-1 text-center md:items-start md:text-left">
-              <div
-                className="text-[10px] font-semibold uppercase tracking-[0.3em]"
-                style={{ color: overlayColor }}
-              >
-                {overlayLabel}
-              </div>
-              <div
-                key={displayCurrent}
-                className="mines-num font-bold tabular-nums"
-                style={{
-                  fontSize: 'clamp(40px, 7vw, 64px)',
-                  lineHeight: 1,
-                  color: overlayColor,
-                  textShadow: `0 0 60px ${
-                    phase === 'cashed' || phase === 'busted'
-                      ? overlayColor
-                      : 'var(--color-accent)'
-                  }44`,
-                }}
-              >
-                {displayCurrent.toFixed(2)}×
-              </div>
-              {phase === 'running' && round !== null && (
-                <div className="mt-2 rounded-[--radius-md] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-tertiary)] px-3 py-1.5 text-[12px]">
-                  <span className="text-[color:var(--color-label-tertiary)]">Bahis</span>{' '}
-                  <span className="font-medium tabular-nums text-[color:var(--color-label-primary)]">
-                    {formatCC(round.betCC)} CC
-                  </span>
-                  <span className="mx-2 text-[color:var(--color-label-tertiary)]">·</span>
-                  <span className="font-semibold tabular-nums text-[color:var(--color-system-green)]">
-                    {formatCC(potentialPayoutCC)} CC
-                  </span>
-                </div>
-              )}
-              {phase === 'idle' && (
-                <div className="mt-2 text-[12px] text-[color:var(--color-label-tertiary)]">
-                  Maks: {idlePreviewMax.toFixed(2)}× · Sonraki: {idleNext.toFixed(2)}×
-                </div>
-              )}
-              {phase === 'busted' && (
-                <div className="mt-2 inline-flex items-center gap-1.5 text-[12px] text-[color:var(--color-system-red)]">
-                  <Flame className="h-3.5 w-3.5" aria-hidden /> Mayına bastın
-                </div>
-              )}
-              {phase === 'cashed' && (
-                <div className="mt-2 inline-flex items-center gap-1.5 text-[12px] text-[color:var(--color-system-green)]">
-                  <Sparkles className="h-3.5 w-3.5" aria-hidden /> Tebrikler
-                </div>
-              )}
-            </div>
+            <MinesGrid
+              gridSize={activeGridSize}
+              visuals={visuals}
+              interactive={interactive}
+              onTileClick={handleReveal}
+              onTileHover={() => playSound('hover')}
+              revealDelays={stagger}
+              shake={shake}
+            />
+
+            <CrashFX containerRef={boardRef} handleRef={fxRef} />
           </div>
 
-          <BetPanel
-            phase={phase}
-            betInput={betInput}
-            mineCount={mineCount}
-            onBetChange={setBetInput}
-            onMineCountChange={setMineCount}
-            onStart={start}
-            onCashout={cashout}
-            onReset={reset}
-            balance={balance}
-            potentialPayoutCC={potentialPayoutCC}
-            currentMultiplier={displayCurrent}
-            canCashout={canCashout && !busy}
-            sessionReady={session !== null}
-          />
-
-          {error !== null && (
-            <div className="border-t border-[color:var(--color-system-red)]/40 bg-[color:var(--color-system-red)]/10 px-4 py-2 text-center text-sm text-[color:var(--color-system-red)]">
-              {error}
+          {effectiveRecent.length > 0 ? (
+            <div className="mines-recent">
+              <span className="mines-recent__label">Geçmiş</span>
+              <MinesHistoryStrip rounds={effectiveRecent} />
             </div>
-          )}
-        </Card>
-
-        <div className="space-y-4">
-          <BalanceCard balance={balance} />
-          <PersonalStats />
-        </div>
+          ) : null}
+        </section>
       </div>
-
-      <RoundDetailModal
-        open={modalOpen}
-        onOpenChange={setModalOpen}
-        round={selectedRound}
-      />
-    </section>
+    </div>
+    </InventorySelectionProvider>
   );
 }
 
-function BalanceCard({ balance }: { balance: bigint }) {
-  return (
-    <Card variant="solid" padding="md" radius="lg">
-      <Heading level="headline" as="h3" className="mb-2">
-        Bakiye
-      </Heading>
-      <div className="text-[24px] font-bold tabular-nums text-[color:var(--color-label-primary)]">
-        {formatCC(balance)}
-        <span className="ml-2 text-[12px] font-medium text-[color:var(--color-label-tertiary)]">CC</span>
-      </div>
-      <div className="mt-1 text-[11px] text-[color:var(--color-label-tertiary)]">
-        Free Play oturumu · bakiye lokal olarak saklanır
-      </div>
-    </Card>
-  );
-}
-
-function parsePositiveBigInt(s: string): bigint | null {
-  const t = s.trim();
-  if (!/^\d+$/.test(t)) return null;
+/** Kullanıcı USD inputu ("1.50") → cent bigint (150n). */
+function parseUsdInput(s: string): bigint | null {
+  const t = s.trim().replace(/,/g, '').replace(/^\$/, '');
+  if (t === '') return null;
+  if (!/^\d+(?:\.\d{0,2})?$/.test(t)) return null;
+  const [whole, frac = ''] = t.split('.');
+  const fracPadded = (frac + '00').slice(0, 2);
   try {
-    return BigInt(t);
+    const v = BigInt(whole ?? '0') * 100n + BigInt(fracPadded);
+    return v >= 0n ? v : null;
   } catch {
     return null;
   }

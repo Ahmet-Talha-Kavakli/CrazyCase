@@ -8,7 +8,7 @@ import { Badge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/card';
 import { Heading, Text } from '@/components/ui/typography';
 import { Skeleton } from '@/components/ui/skeleton';
-import { formatCC } from '@/lib/format';
+import { formatUsd } from '@/lib/format';
 
 interface BigWin {
   id: string;
@@ -111,7 +111,7 @@ export function RecentBigWins() {
                     {win.outcomeLabel}
                   </div>
                   <div className="mt-1 text-[13px] font-semibold tabular-nums text-[color:var(--color-system-green)]">
-                    +{formatCC(BigInt(win.netCC))} CC
+                    +{formatUsd(BigInt(win.netCC))}
                   </div>
                 </Card>
               </Link>

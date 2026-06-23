@@ -11,6 +11,7 @@ export interface MinesRoundStat {
   mineCount: number;
   safeReveals: number;
   busted: boolean;
+  cashedOut: boolean;
   serverSeedHash: string;
   revealedServerSeed: string;
   clientSeed: string;
@@ -62,7 +63,7 @@ export const useMinesStats = create<MinesStatsState>()(
           ? Math.max(prev.biggestMultiplier, round.multiplier)
           : prev.biggestMultiplier;
         const longestSafeStreak = Math.max(prev.longestSafeStreak, round.safeReveals);
-        const won = !round.busted;
+        const won = round.cashedOut && !round.busted;
         const currentStreak = won ? prev.currentStreak + 1 : 0;
         const highestStreak = Math.max(prev.highestStreak, currentStreak);
         set({

@@ -7,12 +7,15 @@ export interface PlayerProfile {
   playerId: string;
   username: string;
   joinedAt: number;
+  /** Instance ID of the skin pinned to the profile header. Null = not set. */
+  pinnedInstanceId: string | null;
   /** Stable across tabs; the crash room may still attach per-tab session identities. */
   initialised: boolean;
 }
 
 interface ProfileState extends PlayerProfile {
   setUsername: (next: string) => void;
+  setPinnedInstanceId: (id: string | null) => void;
   initialise: () => void;
 }
 
@@ -37,6 +40,7 @@ export const useProfile = create<ProfileState>()(
       playerId: '',
       username: '',
       joinedAt: 0,
+      pinnedInstanceId: null,
       initialised: false,
       initialise: () => {
         if (get().initialised) return;
@@ -44,6 +48,7 @@ export const useProfile = create<ProfileState>()(
           playerId: uuid(),
           username: generateUsername(),
           joinedAt: Date.now(),
+          pinnedInstanceId: null,
           initialised: true,
         });
       },
@@ -51,6 +56,9 @@ export const useProfile = create<ProfileState>()(
         const cleaned = next.trim().slice(0, 24);
         if (cleaned.length < 2) return;
         set({ username: cleaned });
+      },
+      setPinnedInstanceId: (id) => {
+        set({ pinnedInstanceId: id });
       },
     }),
     {

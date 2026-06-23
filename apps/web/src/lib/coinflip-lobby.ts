@@ -149,10 +149,10 @@ export async function createCoinflip(input: CreateCoinflipInput): Promise<Coinfl
     throw new Error('Geçersiz taraf. T ya da CT seçmelisin.');
   }
   if (input.betCC < 10n) {
-    throw new Error('En düşük bahis 10 CC.');
+    throw new Error('En düşük bahis $0.10.');
   }
   if (input.betCC > 10_000_000n) {
-    throw new Error('En yüksek bahis 10.000.000 CC.');
+    throw new Error('En yüksek bahis $100,000.');
   }
   // Limit how many open coinflips one player can have at once. Keeps the
   // lobby from being flooded by a single client.

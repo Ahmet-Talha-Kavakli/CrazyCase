@@ -12,8 +12,8 @@ import 'server-only';
 
 export type LiveDropGame =
   | 'case-opening'
+  | 'case-battles'
   | 'crash'
-  | 'crash-plus'
   | 'lava'
   | 'roulette'
   | 'mines'
@@ -21,7 +21,8 @@ export type LiveDropGame =
   | 'plinko'
   | 'dice'
   | 'tower'
-  | 'wheel';
+  | 'contracts'
+  | 'upgrader';
 
 export interface LiveDrop {
   id: string;

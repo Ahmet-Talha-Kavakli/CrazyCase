@@ -3,7 +3,7 @@ import { PlinkoRoom } from './plinko-room';
 
 export const metadata: Metadata = {
   title: 'Plinko',
-  description: 'Topu düşür, peglere çarpsın, kovaya insin. 8/12/16 sıra · Low/Med/High risk. Provably Fair.',
+  description: 'Topu bırak — peg’lere çarpa çarpa kovaya. 8/12/16 sıra · düşük/orta/yüksek risk. Provably Fair.',
 };
 
 export default function PlinkoPage() {

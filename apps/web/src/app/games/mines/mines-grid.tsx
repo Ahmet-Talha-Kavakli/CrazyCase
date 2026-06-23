@@ -1,86 +1,56 @@
 'use client';
 
-import { useMemo } from 'react';
-import { MinesTile, type TileState } from './mines-tile';
+import { MinesTile, type TileVisual } from './mines-tile';
 
 interface Props {
-  /** 25 tiles. */
-  revealed: number[];
-  /** Mines, only known to the client AFTER bust/cashout. */
-  knownMines: number[] | null;
-  /** Tile the player just clicked that triggered a bust (highlighted differently). */
-  bustedTile: number | null;
-  /** When true the grid is interactive (round running, no settle yet). */
+  /** Grid dimension (n×n). */
+  gridSize: number;
+  /** Tile-index → visual state mapping for all gridSize² tiles. */
+  visuals: TileVisual[];
+  /** True while the round can accept clicks. */
   interactive: boolean;
-  /** When true the round just settled and we want full reveal animation. */
-  showAllMines: boolean;
   onTileClick: (index: number) => void;
+  onTileHover?: (index: number) => void;
+  /** Optional per-tile reveal delays (ms). Stagger from the bust epicentre. */
+  revealDelays?: number[];
+  shake?: boolean;
 }
 
-const GRID_SIZE = 25;
-
+/**
+ * Responsive grid: the wrapper takes the full available width (capped at
+ * `--mines-board-max`), the grid is a square via aspect-ratio, and each tile
+ * fills its cell via `1fr`. No JS measurement needed.
+ */
 export function MinesGrid({
-  revealed,
-  knownMines,
-  bustedTile,
+  gridSize,
+  visuals,
   interactive,
-  showAllMines,
   onTileClick,
+  onTileHover,
+  revealDelays,
+  shake,
 }: Props) {
-  const revealedSet = useMemo(() => new Set(revealed), [revealed]);
-  const minesSet = useMemo(() => (knownMines === null ? null : new Set(knownMines)), [knownMines]);
-  const revealStepMap = useMemo(() => {
-    const m = new Map<number, number>();
-    revealed.forEach((tile, i) => m.set(tile, i));
-    return m;
-  }, [revealed]);
-
   return (
-    <div
-      className="grid w-full gap-1.5 sm:gap-2"
-      style={{ gridTemplateColumns: 'repeat(5, minmax(0, 1fr))' }}
-    >
-      {Array.from({ length: GRID_SIZE }, (_, i) => {
-        const state = computeState({
-          index: i,
-          revealedSet,
-          minesSet,
-          bustedTile,
-          interactive,
-          showAllMines,
-        });
-        const revealStep = revealStepMap.get(i) ?? (showAllMines && minesSet?.has(i) ? revealed.length : 0);
-        return (
+    <div className="mines-grid-wrap" data-shake={shake ? 'true' : 'false'}>
+      <div
+        className="mines-grid"
+        style={{
+          gridTemplateColumns: `repeat(${gridSize}, 1fr)`,
+          gridTemplateRows: `repeat(${gridSize}, 1fr)`,
+        }}
+      >
+        {visuals.map((visual, i) => (
           <MinesTile
             key={i}
             index={i}
-            state={state}
-            revealStep={revealStep}
-            onClick={state === 'hidden' ? onTileClick : undefined}
+            visual={visual}
+            disabled={!interactive}
+            onClick={onTileClick}
+            onHover={onTileHover}
+            revealDelayMs={revealDelays?.[i]}
           />
-        );
-      })}
+        ))}
+      </div>
     </div>
   );
-}
-
-function computeState(args: {
-  index: number;
-  revealedSet: Set<number>;
-  minesSet: Set<number> | null;
-  bustedTile: number | null;
-  interactive: boolean;
-  showAllMines: boolean;
-}): TileState {
-  const { index, revealedSet, minesSet, bustedTile, interactive, showAllMines } = args;
-  const revealed = revealedSet.has(index);
-  const isMine = minesSet?.has(index) ?? false;
-
-  if (revealed && isMine) {
-    return index === bustedTile ? 'mine' : 'mine-ghost';
-  }
-  if (revealed) return 'safe';
-  if (showAllMines && isMine) return 'mine-ghost';
-  if (showAllMines && !isMine) return 'safe-ghost';
-  return interactive ? 'hidden' : 'hidden-disabled';
 }

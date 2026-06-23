@@ -1,58 +1,94 @@
 import { NextResponse } from 'next/server';
-import { SessionError, startRound } from '@/lib/tower-session';
-import {
-  floorMultiplier,
-  isTowerDifficulty,
-  towerMaxMultiplier,
-  towerMultiplier,
-} from '@crazycase/game-tower';
+import { z } from 'zod';
+import { startRound, TowerError } from '@/lib/tower-room';
+import { getOrCreateCurrentUser } from '@/lib/auth/current-user';
 
 export const dynamic = 'force-dynamic';
 
-interface StartBody {
-  sessionId?: unknown;
-  betCC?: unknown;
-  difficulty?: unknown;
-}
+const BodySchema = z
+  .object({
+    mode: z.enum(['cc', 'skin']),
+    betCC: z.string().optional(),
+    difficulty: z.enum(['easy', 'medium', 'hard']),
+    sourceInventoryId: z.string().min(1).max(120).optional(),
+    clientPlayerId: z.string().min(1).max(64).optional(),
+    clientUsername: z.string().min(1).max(40).optional(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.mode === 'cc') {
+      if (!data.betCC) {
+        ctx.addIssue({ code: 'custom', message: 'betCC required for cc mode', path: ['betCC'] });
+      } else {
+        try {
+          BigInt(data.betCC);
+        } catch {
+          ctx.addIssue({
+            code: 'custom',
+            message: 'betCC must be a valid bigint string',
+            path: ['betCC'],
+          });
+        }
+      }
+    } else if (!data.sourceInventoryId) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'sourceInventoryId required for skin mode',
+        path: ['sourceInventoryId'],
+      });
+    }
+  });
 
 export async function POST(request: Request) {
-  const body = (await request.json().catch(() => ({}))) as StartBody;
-  const { sessionId, betCC, difficulty } = body;
-
-  if (typeof sessionId !== 'string' || typeof betCC !== 'string' || !isTowerDifficulty(difficulty)) {
-    return NextResponse.json({ error: 'Invalid request body' }, { status: 400 });
+  const raw = await request.json().catch(() => ({}));
+  const parsed = BodySchema.safeParse(raw);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: parsed.error.issues[0]?.message ?? 'Invalid body' },
+      { status: 400 },
+    );
   }
+  const { mode, betCC: betCCStr, difficulty, sourceInventoryId, clientPlayerId, clientUsername } =
+    parsed.data;
 
-  let betBigint: bigint;
+  let userId: string;
+  let username: string;
+  let isGuest = false;
   try {
-    betBigint = BigInt(betCC);
+    const user = await getOrCreateCurrentUser();
+    userId = user.id;
+    username = user.username;
   } catch {
-    return NextResponse.json({ error: 'betCC must be a stringified integer' }, { status: 400 });
+    if (!clientPlayerId || !clientUsername) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+    userId = clientPlayerId;
+    username = clientUsername;
+    isGuest = true;
   }
-  if (betBigint < 10n) {
-    return NextResponse.json({ error: 'Minimum bet is 10 CC' }, { status: 400 });
+
+  let betCC: bigint;
+  try {
+    betCC = mode === 'cc' ? BigInt(betCCStr as string) : 0n;
+  } catch {
+    return NextResponse.json({ error: 'betCC invalid' }, { status: 400 });
   }
 
   try {
-    const result = await startRound(sessionId, betBigint, difficulty);
-    const maxMultiplier = floorMultiplier(towerMaxMultiplier(difficulty));
-    const nextMultiplier = floorMultiplier(towerMultiplier(1, difficulty));
-    return NextResponse.json({
-      roundId: result.roundId,
-      difficulty: result.difficulty,
-      rows: result.rows,
-      cols: result.cols,
-      minesPerRow: result.minesPerRow,
-      nonce: result.nonce,
-      serverSeedHash: result.serverSeedHash,
-      currentMultiplier: 1.0,
-      nextMultiplier,
-      maxMultiplier,
+    const result = await startRound({
+      userId,
+      username,
+      isGuest,
+      mode,
+      betCC,
+      difficulty,
+      sourceInventoryId,
     });
+    return NextResponse.json({ ok: true, round: result });
   } catch (err) {
-    if (err instanceof SessionError) {
-      return NextResponse.json({ error: err.message }, { status: 400 });
-    }
-    return NextResponse.json({ error: 'Unexpected error' }, { status: 500 });
+    const status = err instanceof TowerError ? 400 : 500;
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : 'Unknown error' },
+      { status },
+    );
   }
 }

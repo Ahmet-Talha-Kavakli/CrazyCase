@@ -60,13 +60,13 @@ describe('upgraderRoll', () => {
 
 describe('probabilityForUpgrade', () => {
   it('matches the fair-odds formula times houseEdge', () => {
-    // source=100, target=200 → fair=0.5 → p = 0.5 * 0.85 = 0.425
-    expect(probabilityForUpgrade(100n, 200n)).toBeCloseTo(0.425, 6);
+    // source=100, target=200 → fair=0.5 → p = 0.5 * 0.95 = 0.475
+    expect(probabilityForUpgrade(100n, 200n)).toBeCloseTo(0.475, 6);
   });
 
   it('clamps to maxProbability when source ≈ target', () => {
-    // source=99, target=100 → fair=0.99 → 0.99*0.85=0.8415, < 0.95
-    expect(probabilityForUpgrade(99n, 100n)).toBeCloseTo(0.99 * 0.85, 6);
+    // source=99, target=100 → fair=0.99 → 0.99*0.95=0.9405, < 0.95? 0.9405 < 0.95 — yes
+    expect(probabilityForUpgrade(99n, 100n)).toBeCloseTo(0.9405, 6);
 
     // Force a scenario where p would exceed cap by passing a higher edge.
     const p = probabilityForUpgrade(99n, 100n, 1.0, 0.95);
@@ -91,9 +91,9 @@ describe('probabilityForUpgrade', () => {
     expect(probabilityForUpgrade(100n, 200n, 1.5)).toBe(0);
   });
 
-  it('uses the default house edge 0.85 when not specified', () => {
+  it('uses the default house edge 0.95 when not specified', () => {
     const a = probabilityForUpgrade(100n, 400n);
-    const b = probabilityForUpgrade(100n, 400n, 0.85);
+    const b = probabilityForUpgrade(100n, 400n, 0.95);
     expect(a).toBe(b);
   });
 
@@ -105,13 +105,13 @@ describe('probabilityForUpgrade', () => {
     expect(probabilityForUpgrade(960n, 1000n, 1.0)).toBe(0.95);
   });
 
-  it('exports the house edge constant 0.85', () => {
-    expect(UPGRADER_HOUSE_EDGE).toBe(0.85);
+  it('exports the house edge constant 0.95', () => {
+    expect(UPGRADER_HOUSE_EDGE).toBe(0.95);
   });
 
   it('survives huge CC numbers without losing precision (CC under 2^53)', () => {
     const huge = 1_000_000_000_000n; // 1e12, well under 2^53
-    expect(probabilityForUpgrade(huge, huge * 2n)).toBeCloseTo(0.5 * 0.85, 6);
+    expect(probabilityForUpgrade(huge, huge * 2n)).toBeCloseTo(0.5 * 0.95, 6);
   });
 
   it('monotonically decreases as target / source increases', () => {
@@ -134,7 +134,7 @@ describe('multiplierForUpgrade', () => {
 });
 
 describe('upgrader RTP', () => {
-  it('long-run expected payout converges to (source * houseEdge) — RTP ≈ 85%', async () => {
+  it('long-run expected payout converges to (source * houseEdge) — RTP ≈ 95%', async () => {
     // Simulate many rounds with a fixed upgrade ratio. Player risks `source` each round.
     // Expected payout per round = probability * target = (source/target * edge) * target
     //                          = source * edge.
@@ -154,8 +154,8 @@ describe('upgrader RTP', () => {
     }
     const totalRisk = source * BigInt(N);
     const rtp = Number(payoutTotal) / Number(totalRisk);
-    // Expected ≈ 0.85, tolerance generous for N=3000.
-    expect(rtp).toBeGreaterThan(0.78);
-    expect(rtp).toBeLessThan(0.92);
+    // Expected ≈ 0.95, tolerance generous for N=3000.
+    expect(rtp).toBeGreaterThan(0.88);
+    expect(rtp).toBeLessThan(1.02);
   });
 });

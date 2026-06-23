@@ -1,264 +1,277 @@
 'use client';
 
-import { Bomb, Coins, RotateCcw, Sparkles, TrendingUp } from 'lucide-react';
-import { MINES_MAX_MINES, MINES_MIN_MINES } from '@crazycase/game-mines';
-import { Button } from '@/components/ui/button';
-import { cn } from '@crazycase/ui/lib/cn';
-import { formatCC } from '@/lib/format';
+import { useMemo } from 'react';
+import { formatUsd } from '@/lib/format';
+import {
+  MINES_GRID_SIZES,
+  MINES_MIN_MINES,
+  maxMinesFor,
+  type MinesGridSize,
+} from '@crazycase/game-mines';
 
-export type MinesPhase = 'idle' | 'running' | 'busted' | 'cashed';
+export type BetMode = 'cc' | 'skin';
+
+export type PanelPhase =
+  | 'idle'
+  | 'placing'
+  | 'running'
+  | 'cashing-out'
+  | 'settled-win'
+  | 'settled-bust';
 
 interface Props {
-  phase: MinesPhase;
+  mode: BetMode;
+  onChangeMode: (mode: BetMode) => void;
+
   betInput: string;
+  onChangeBetInput: (value: string) => void;
+  balanceCC: bigint;
+
+  gridSize: MinesGridSize;
+  onChangeGridSize: (size: MinesGridSize) => void;
+
   mineCount: number;
-  onBetChange: (v: string) => void;
-  onMineCountChange: (n: number) => void;
+  onChangeMineCount: (count: number) => void;
+
+  phase: PanelPhase;
+  safeReveals: number;
+  currentMultiplier: number;
+  potentialPayoutCC: bigint;
+
   onStart: () => void;
   onCashout: () => void;
-  onReset: () => void;
-  balance: bigint;
-  potentialPayoutCC: bigint;
-  currentMultiplier: number;
-  canCashout: boolean;
-  sessionReady: boolean;
+  selectedSkinCount: number;
+  selectedSkinValueCC: bigint;
+  onClearSkins: () => void;
 }
 
-const BET_PRESETS = ['/2', '×2', 'max'] as const;
-const MINE_PRESETS = [1, 3, 5, 10, 24] as const;
+const QUICK_BET_PRESETS: { cents: bigint; label: string }[] = [
+  { cents: 100n, label: '+$1' },
+  { cents: 1_000n, label: '+$10' },
+  { cents: 10_000n, label: '+$100' },
+];
+const MIN_BET = 10n;
 
-export function BetPanel({
-  phase,
+export function MinesBetPanel({
+  mode,
+  onChangeMode,
   betInput,
+  onChangeBetInput,
+  balanceCC,
+  gridSize,
+  onChangeGridSize,
   mineCount,
-  onBetChange,
-  onMineCountChange,
+  onChangeMineCount,
+  phase,
+  safeReveals,
+  currentMultiplier,
+  potentialPayoutCC,
   onStart,
   onCashout,
-  onReset,
-  balance,
-  potentialPayoutCC,
-  currentMultiplier,
-  canCashout,
-  sessionReady,
+  selectedSkinCount,
+  selectedSkinValueCC,
+  onClearSkins,
 }: Props) {
-  const disabledInputs = phase === 'running';
+  const isLocked =
+    phase === 'placing' || phase === 'running' || phase === 'cashing-out';
 
-  const onBetPreset = (preset: (typeof BET_PRESETS)[number]) => {
-    const current = parsePositiveBigInt(betInput) ?? 0n;
-    if (preset === '/2') {
-      onBetChange((current === 0n ? 100n : current / 2n).toString());
-    } else if (preset === '×2') {
-      const candidate = current === 0n ? 100n : current * 2n;
-      onBetChange((candidate > balance ? balance : candidate).toString());
-    } else if (preset === 'max') {
-      onBetChange(balance.toString());
-    }
+  const parsedBet = useMemo<bigint>(() => {
+    if (mode === 'skin') return selectedSkinValueCC;
+    return parseUsdInput(betInput) ?? 0n;
+  }, [betInput, mode, selectedSkinValueCC]);
+
+  const canStart =
+    (phase === 'idle' || phase === 'settled-win' || phase === 'settled-bust') &&
+    (mode === 'cc'
+      ? parsedBet >= MIN_BET && parsedBet <= balanceCC
+      : selectedSkinCount > 0 && selectedSkinValueCC >= MIN_BET);
+  const canCashout = phase === 'running' && safeReveals > 0;
+
+  const handleBetEdit = (raw: string) => {
+    if (isLocked) return;
+    const cleaned = raw.replace(/[^0-9.]/g, '');
+    const parts = cleaned.split('.');
+    const safe = parts.length > 1 ? `${parts[0]}.${parts.slice(1).join('').slice(0, 2)}` : cleaned;
+    onChangeBetInput(safe);
+  };
+  const handleMultiply = (factor: number) => {
+    if (isLocked || mode !== 'cc') return;
+    const current = parsedBet === 0n ? MIN_BET : parsedBet;
+    const next =
+      factor < 1 ? current / BigInt(Math.round(1 / factor)) : current * BigInt(factor);
+    onChangeBetInput(centsToUsdInput(next < MIN_BET ? MIN_BET : next));
+  };
+  const handleMax = () => {
+    if (isLocked || mode !== 'cc') return;
+    const MAX_BET_CENTS = 100_000n; // $1,000
+    const cap = balanceCC < MAX_BET_CENTS ? balanceCC : MAX_BET_CENTS;
+    onChangeBetInput(cap < MIN_BET ? '0.00' : centsToUsdInput(cap));
+  };
+  const handleAdd = (preset: bigint) => {
+    if (isLocked || mode !== 'cc') return;
+    onChangeBetInput(centsToUsdInput(parsedBet + preset));
   };
 
-  const clampMines = (n: number) => Math.max(MINES_MIN_MINES, Math.min(MINES_MAX_MINES, n));
+  const maxMines = maxMinesFor(gridSize);
+  const clampedMineCount = Math.min(mineCount, maxMines);
 
   return (
-    <div className="grid grid-cols-1 gap-4 border-t border-[color:var(--color-separator)] bg-[color:var(--color-surface-tertiary)] p-4 md:grid-cols-[1fr_1fr_auto]">
-      <BetField
-        label="Bahis"
-        icon={<Coins className="h-4 w-4" aria-hidden />}
-        value={betInput}
-        onChange={onBetChange}
-        suffix="CC"
-        disabled={disabledInputs}
-        presets={[...BET_PRESETS]}
-        onPreset={onBetPreset as (p: string) => void}
-      />
+    <div className="mines-betpanel">
+      <div className="mines-betpanel__modes" role="tablist">
+        <button
+          role="tab"
+          type="button"
+          aria-selected={mode === 'cc'}
+          disabled={isLocked}
+          onClick={() => onChangeMode('cc')}
+          className="mines-betpanel__tab"
+          data-active={mode === 'cc'}
+        >
+          USD
+        </button>
+        <button
+          role="tab"
+          type="button"
+          aria-selected={mode === 'skin'}
+          disabled={isLocked}
+          onClick={() => onChangeMode('skin')}
+          className="mines-betpanel__tab"
+          data-active={mode === 'skin'}
+        >
+          Skin
+        </button>
+      </div>
 
-      <MineField
-        mineCount={mineCount}
-        onChange={(n) => onMineCountChange(clampMines(n))}
-        onPreset={(p) => onMineCountChange(clampMines(p))}
-        disabled={disabledInputs}
-      />
-
-      <div className="md:self-end">
-        {phase === 'idle' && (
-          <Button
-            size="xl"
-            fullWidth
-            onClick={onStart}
-            disabled={!sessionReady}
-            leftIcon={<Sparkles className="h-4 w-4" aria-hidden />}
-          >
-            {sessionReady ? 'Bahsi yerleştir' : 'Yükleniyor…'}
-          </Button>
-        )}
-        {phase === 'running' && (
-          <Button
-            size="xl"
-            fullWidth
-            variant="danger"
-            onClick={onCashout}
-            disabled={!canCashout}
-            leftIcon={<TrendingUp className="h-4 w-4" aria-hidden />}
-          >
-            <span className="flex items-baseline gap-2 truncate">
-              <span>Çekil</span>
-              <span className="text-[15px] font-normal opacity-90 tabular-nums">
-                {canCashout
-                  ? `${formatCC(potentialPayoutCC)} CC · ${currentMultiplier.toFixed(2)}×`
-                  : 'Bir kare aç'}
-              </span>
+      {mode === 'cc' ? (
+        <div className="mines-betpanel__group">
+          <label className="mines-betpanel__label">
+            Bahis
+            <span className="mines-betpanel__hint">{formatUsd(balanceCC)}</span>
+          </label>
+          <div className="mines-betpanel__inputrow">
+            <input
+              type="text"
+              inputMode="decimal"
+              value={betInput}
+              onChange={(e) => handleBetEdit(e.target.value)}
+              disabled={isLocked}
+              placeholder="0.00"
+              aria-label="Bahis miktarı"
+            />
+            <span className="mines-betpanel__ccTag">$</span>
+          </div>
+          <div className="mines-betpanel__chips">
+            <button type="button" disabled={isLocked} onClick={() => handleMultiply(0.5)}>½</button>
+            <button type="button" disabled={isLocked} onClick={() => handleMultiply(2)}>2×</button>
+            {QUICK_BET_PRESETS.map((p) => (
+              <button key={p.label} type="button" disabled={isLocked} onClick={() => handleAdd(p.cents)}>
+                {p.label}
+              </button>
+            ))}
+            <button type="button" disabled={isLocked} onClick={handleMax}>MAX</button>
+          </div>
+        </div>
+      ) : (
+        <div className="mines-betpanel__group">
+          <div className="mines-betpanel__skinSummary">
+            <span>
+              {selectedSkinCount === 0
+                ? 'Envanterden skin seç'
+                : `${selectedSkinCount} skin · ${formatUsd(selectedSkinValueCC)}`}
             </span>
-          </Button>
-        )}
-        {(phase === 'busted' || phase === 'cashed') && (
-          <Button
-            size="xl"
-            fullWidth
-            variant={phase === 'cashed' ? 'primary' : 'secondary'}
-            onClick={onReset}
-            leftIcon={<RotateCcw className="h-4 w-4" aria-hidden />}
-          >
-            Yeni round
-          </Button>
-        )}
-      </div>
-    </div>
-  );
-}
+            <button
+              type="button"
+              disabled={isLocked || selectedSkinCount === 0}
+              onClick={onClearSkins}
+              className="mines-betpanel__skinClear"
+            >
+              Temizle
+            </button>
+          </div>
+        </div>
+      )}
 
-function BetField({
-  label,
-  icon,
-  value,
-  onChange,
-  suffix,
-  disabled,
-  presets,
-  onPreset,
-}: {
-  label: string;
-  icon: React.ReactNode;
-  value: string;
-  onChange: (v: string) => void;
-  suffix: string;
-  disabled: boolean;
-  presets: string[];
-  onPreset: (p: string) => void;
-}) {
-  return (
-    <div className="space-y-2">
-      <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[color:var(--color-label-tertiary)]">
-        <span className="text-[color:var(--color-label-secondary)]">{icon}</span>
-        {label}
+      <div className="mines-betpanel__group">
+        <label className="mines-betpanel__label">Tarla</label>
+        <div className="mines-betpanel__sizePresets">
+          {MINES_GRID_SIZES.map((s) => (
+            <button
+              key={s}
+              type="button"
+              disabled={isLocked}
+              data-active={gridSize === s}
+              onClick={() => onChangeGridSize(s)}
+            >
+              {s}×{s}
+            </button>
+          ))}
+        </div>
       </div>
-      <div className="flex items-center gap-2 rounded-[--radius-md] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-primary)] px-3 py-2.5">
-        <input
-          type="text"
-          inputMode="numeric"
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          disabled={disabled}
-          className="min-w-0 flex-1 bg-transparent text-[17px] font-semibold tabular-nums outline-none disabled:opacity-50"
-        />
-        <span className="text-[12px] text-[color:var(--color-label-tertiary)]">{suffix}</span>
-      </div>
-      <div className="flex gap-1">
-        {presets.map((p) => (
-          <button
-            key={p}
-            type="button"
-            onClick={() => onPreset(p)}
-            disabled={disabled}
-            className={cn(
-              'rounded-[--radius-sm] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-tertiary)] px-2.5 py-1 text-[11px] font-medium tabular-nums text-[color:var(--color-label-secondary)] transition',
-              'hover:border-[color:var(--color-accent)] hover:text-[color:var(--color-label-primary)] disabled:opacity-40 disabled:hover:border-[color:var(--color-separator)] disabled:hover:text-[color:var(--color-label-secondary)]',
-            )}
-          >
-            {p}
-          </button>
-        ))}
-      </div>
-    </div>
-  );
-}
 
-function MineField({
-  mineCount,
-  onChange,
-  onPreset,
-  disabled,
-}: {
-  mineCount: number;
-  onChange: (n: number) => void;
-  onPreset: (p: number) => void;
-  disabled: boolean;
-}) {
-  return (
-    <div className="space-y-2">
-      <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[color:var(--color-label-tertiary)]">
-        <Bomb className="h-4 w-4 text-[color:var(--color-label-secondary)]" aria-hidden />
-        Mayın sayısı
-      </div>
-      <div className="flex items-center gap-2 rounded-[--radius-md] border border-[color:var(--color-separator)] bg-[color:var(--color-surface-primary)] px-3 py-2.5">
-        <button
-          type="button"
-          onClick={() => onChange(mineCount - 1)}
-          disabled={disabled || mineCount <= MINES_MIN_MINES}
-          aria-label="Azalt"
-          className="grid h-6 w-6 place-items-center rounded-[--radius-sm] bg-[color:var(--color-surface-tertiary)] text-[14px] font-semibold text-[color:var(--color-label-secondary)] transition hover:bg-[color:var(--color-surface-secondary)] hover:text-[color:var(--color-label-primary)] disabled:opacity-40 disabled:hover:bg-[color:var(--color-surface-tertiary)]"
-        >
-          −
-        </button>
+      <div className="mines-betpanel__group">
+        <label className="mines-betpanel__label">
+          Mayın
+          <span className="mines-betpanel__hint">{clampedMineCount} / {maxMines}</span>
+        </label>
         <input
-          type="number"
+          type="range"
           min={MINES_MIN_MINES}
-          max={MINES_MAX_MINES}
-          value={mineCount}
-          onChange={(e) => {
-            const v = parseInt(e.target.value, 10);
-            if (Number.isFinite(v)) onChange(v);
-          }}
-          disabled={disabled}
-          className="min-w-0 flex-1 bg-transparent text-center text-[17px] font-semibold tabular-nums outline-none disabled:opacity-50 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+          max={maxMines}
+          value={clampedMineCount}
+          disabled={isLocked}
+          onChange={(e) => onChangeMineCount(Number(e.target.value))}
+          aria-label="Mayın sayısı"
+          className="mines-betpanel__slider"
         />
-        <button
-          type="button"
-          onClick={() => onChange(mineCount + 1)}
-          disabled={disabled || mineCount >= MINES_MAX_MINES}
-          aria-label="Arttır"
-          className="grid h-6 w-6 place-items-center rounded-[--radius-sm] bg-[color:var(--color-surface-tertiary)] text-[14px] font-semibold text-[color:var(--color-label-secondary)] transition hover:bg-[color:var(--color-surface-secondary)] hover:text-[color:var(--color-label-primary)] disabled:opacity-40 disabled:hover:bg-[color:var(--color-surface-tertiary)]"
-        >
-          +
-        </button>
       </div>
-      <div className="flex gap-1">
-        {MINE_PRESETS.map((p) => (
+
+      <div className="mines-betpanel__action">
+        {canCashout || phase === 'cashing-out' ? (
           <button
-            key={p}
             type="button"
-            onClick={() => onPreset(p)}
-            disabled={disabled}
-            className={cn(
-              'rounded-[--radius-sm] border bg-[color:var(--color-surface-tertiary)] px-2.5 py-1 text-[11px] font-medium tabular-nums transition',
-              mineCount === p
-                ? 'border-[color:var(--color-accent)] text-[color:var(--color-label-primary)]'
-                : 'border-[color:var(--color-separator)] text-[color:var(--color-label-secondary)] hover:border-[color:var(--color-accent)] hover:text-[color:var(--color-label-primary)]',
-              'disabled:opacity-40 disabled:hover:border-[color:var(--color-separator)] disabled:hover:text-[color:var(--color-label-secondary)]',
-            )}
+            className="mines-betpanel__btn mines-betpanel__btn--cashout"
+            onClick={onCashout}
+            disabled={phase === 'cashing-out'}
           >
-            {p}
+            <span className="mines-betpanel__btnTitle">Çek</span>
+            <span className="mines-betpanel__btnAmount">
+              {formatUsd(potentialPayoutCC)}
+            </span>
           </button>
-        ))}
+        ) : (
+          <button
+            type="button"
+            className="mines-betpanel__btn mines-betpanel__btn--start"
+            onClick={onStart}
+            disabled={!canStart}
+          >
+            Oyna
+          </button>
+        )}
       </div>
     </div>
   );
 }
 
-function parsePositiveBigInt(s: string): bigint | null {
-  const t = s.trim();
-  if (!/^\d+$/.test(t)) return null;
+/** Kullanıcı USD inputu ("1.50") → cent bigint (150n). */
+function parseUsdInput(s: string): bigint | null {
+  const t = s.trim().replace(/,/g, '').replace(/^\$/, '');
+  if (t === '') return null;
+  if (!/^\d+(?:\.\d{0,2})?$/.test(t)) return null;
+  const [whole, frac = ''] = t.split('.');
+  const fracPadded = (frac + '00').slice(0, 2);
   try {
-    return BigInt(t);
+    const v = BigInt(whole ?? '0') * 100n + BigInt(fracPadded);
+    return v >= 0n ? v : null;
   } catch {
     return null;
   }
+}
+
+/** Cent bigint → input string "1.50" (no $ prefix). */
+function centsToUsdInput(cents: bigint): string {
+  const abs = cents < 0n ? -cents : cents;
+  const whole = abs / 100n;
+  const rem = abs % 100n;
+  return `${whole.toString()}.${rem.toString().padStart(2, '0')}`;
 }

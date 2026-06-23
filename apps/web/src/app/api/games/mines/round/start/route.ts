@@ -1,52 +1,99 @@
 import { NextResponse } from 'next/server';
-import { SessionError, startRound } from '@/lib/mines-session';
-import { floorMultiplier, minesMultiplier, MINES_GRID_SIZE } from '@crazycase/game-mines';
+import { z } from 'zod';
+import { startRound, MinesError } from '@/lib/mines-room';
+import { getOrCreateCurrentUser } from '@/lib/auth/current-user';
 
 export const dynamic = 'force-dynamic';
 
-interface StartBody {
-  sessionId?: unknown;
-  betCC?: unknown;
-  mineCount?: unknown;
-}
+const BodySchema = z
+  .object({
+    mode: z.enum(['cc', 'skin']),
+    betCC: z.string().optional(),
+    gridSize: z.union([z.literal(3), z.literal(5), z.literal(7)]),
+    mineCount: z.number().int().min(1).max(48),
+    sourceInventoryId: z.string().min(1).max(120).optional(),
+    clientPlayerId: z.string().min(1).max(64).optional(),
+    clientUsername: z.string().min(1).max(40).optional(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.mode === 'cc') {
+      if (!data.betCC) {
+        ctx.addIssue({ code: 'custom', message: 'betCC required for cc mode', path: ['betCC'] });
+      } else {
+        try {
+          BigInt(data.betCC);
+        } catch {
+          ctx.addIssue({
+            code: 'custom',
+            message: 'betCC must be a valid bigint string',
+            path: ['betCC'],
+          });
+        }
+      }
+    } else if (!data.sourceInventoryId) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'sourceInventoryId required for skin mode',
+        path: ['sourceInventoryId'],
+      });
+    }
+  });
 
 export async function POST(request: Request) {
-  const body = (await request.json().catch(() => ({}))) as StartBody;
-  const { sessionId, betCC, mineCount } = body;
-
-  if (typeof sessionId !== 'string' || typeof betCC !== 'string' || typeof mineCount !== 'number') {
-    return NextResponse.json({ error: 'Invalid request body' }, { status: 400 });
-  }
-
-  let betBigint: bigint;
-  try {
-    betBigint = BigInt(betCC);
-  } catch {
-    return NextResponse.json({ error: 'betCC must be a stringified integer' }, { status: 400 });
-  }
-  if (betBigint < 10n) {
-    return NextResponse.json({ error: 'Minimum bet is 10 CC' }, { status: 400 });
-  }
-
-  try {
-    const result = await startRound(sessionId, betBigint, mineCount);
-    const maxMultiplier = floorMultiplier(
-      minesMultiplier(MINES_GRID_SIZE - mineCount, mineCount),
+  const raw = await request.json().catch(() => ({}));
+  const parsed = BodySchema.safeParse(raw);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: parsed.error.issues[0]?.message ?? 'Invalid body' },
+      { status: 400 },
     );
-    const nextMultiplier = floorMultiplier(minesMultiplier(1, mineCount));
-    return NextResponse.json({
-      roundId: result.roundId,
-      mineCount: result.mineCount,
-      nonce: result.nonce,
-      serverSeedHash: result.serverSeedHash,
-      currentMultiplier: 1.0,
-      nextMultiplier,
-      maxMultiplier,
-    });
-  } catch (err) {
-    if (err instanceof SessionError) {
-      return NextResponse.json({ error: err.message }, { status: 400 });
+  }
+  const { mode, betCC: betCCStr, gridSize, mineCount, sourceInventoryId, clientPlayerId, clientUsername } =
+    parsed.data;
+
+  let userId: string;
+  let username: string;
+  let isGuest = false;
+  try {
+    const user = await getOrCreateCurrentUser();
+    userId = user.id;
+    username = user.username;
+  } catch {
+    if (!clientPlayerId || !clientUsername) {
+      return NextResponse.json(
+        { error: 'Unauthorized: sign in or pass clientPlayerId/clientUsername' },
+        { status: 401 },
+      );
     }
-    return NextResponse.json({ error: 'Unexpected error' }, { status: 500 });
+    userId = clientPlayerId;
+    username = clientUsername;
+    isGuest = true;
+  }
+
+  let betCC: bigint;
+  try {
+    betCC = mode === 'cc' ? BigInt(betCCStr as string) : 0n;
+  } catch {
+    return NextResponse.json({ error: 'betCC invalid' }, { status: 400 });
+  }
+
+  try {
+    const result = await startRound({
+      userId,
+      username,
+      isGuest,
+      mode,
+      betCC,
+      gridSize,
+      mineCount,
+      sourceInventoryId,
+    });
+    return NextResponse.json({ ok: true, round: result });
+  } catch (err) {
+    const status = err instanceof MinesError ? 400 : 500;
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : 'Unknown error' },
+      { status },
+    );
   }
 }

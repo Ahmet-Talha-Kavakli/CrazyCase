@@ -4,7 +4,7 @@ import { ArrowRight } from 'lucide-react';
 import { Card } from '@/components/ui/card';
 import { Heading, Text } from '@/components/ui/typography';
 import { RarityBadge } from '@/components/skin/rarity-badge';
-import { ccToUsd, formatCC, rarityColor } from '@/lib/format';
+import { formatUsd, rarityColor } from '@/lib/format';
 
 interface CaseLike {
   id: string;
@@ -56,14 +56,8 @@ export function CaseCard({ caseConfig }: { caseConfig: CaseLike }) {
             </div>
             <div className="text-right">
               <div className="text-[17px] font-semibold tabular-nums text-[color:var(--color-label-primary)]">
-                {formatCC(caseConfig.priceCC)}
-                <span className="ml-1 text-[11px] font-normal text-[color:var(--color-label-tertiary)]">
-                  CC
-                </span>
+                {formatUsd(caseConfig.priceCC)}
               </div>
-              <Text variant="caption" as="span" className="tabular-nums">
-                {ccToUsd(caseConfig.priceCC)}
-              </Text>
             </div>
           </div>
           <div className="mt-4 flex items-center justify-between text-[12px] text-[color:var(--color-label-tertiary)]">

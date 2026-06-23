@@ -3,10 +3,10 @@ import { bytesToFloat } from '@crazycase/provably-fair';
 /**
  * House edge applied to the fair odds. The fair (zero-edge) probability of
  * upgrading source → target is `source / target`. With an edge of `e`, the
- * player's actual probability is `(source / target) * e`. A 0.85 value means
- * the house keeps 15% of the expected value over the long run.
+ * player's actual probability is `(source / target) * e`. 0.95 = 5% edge,
+ * matching the rest of the CrazyCase catalogue.
  */
-export const UPGRADER_HOUSE_EDGE = 0.85;
+export const UPGRADER_HOUSE_EDGE = 0.95;
 
 /**
  * Absolute cap on success probability. Without this, picking a target that

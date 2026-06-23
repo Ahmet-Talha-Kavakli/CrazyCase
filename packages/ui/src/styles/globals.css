@@ -18,7 +18,7 @@
     margin: 0;
     font-family: var(--font-sans);
     color: var(--color-label-primary);
-    background-color: var(--color-surface-primary);
+    background-color: var(--color-surface-page);
     font-feature-settings: 'cv11', 'ss01';
   }
 
@@ -54,4 +54,233 @@
     opacity: 0.7;
     transform: scale(1.04);
   }
+}
+
+/* === Crash dopamin animations === */
+@keyframes crash-cashout-pop {
+  0%   { transform: scale(1); }
+  20%  { transform: scale(1.18); }
+  40%  { transform: scale(0.97); }
+  60%  { transform: scale(1.06); }
+  100% { transform: scale(1); }
+}
+
+@keyframes crash-flash {
+  0%   { opacity: 0; }
+  20%  { opacity: 0.85; }
+  100% { opacity: 0; }
+}
+
+@keyframes crash-shake {
+  0%, 100% { transform: translate(0, 0); }
+  10% { transform: translate(-4px, -2px); }
+  20% { transform: translate(4px, 1px); }
+  30% { transform: translate(-3px, 2px); }
+  40% { transform: translate(3px, -2px); }
+  50% { transform: translate(-2px, 1px); }
+  60% { transform: translate(2px, -1px); }
+  70% { transform: translate(-1px, 1px); }
+  80% { transform: translate(1px, 0); }
+}
+
+@keyframes crash-shake-soft {
+  0%, 100% { transform: translate(0, 0); }
+  25% { transform: translate(-1.5px, 0.5px); }
+  50% { transform: translate(1.5px, -0.5px); }
+  75% { transform: translate(-0.5px, 1px); }
+}
+
+@keyframes crash-delta-float {
+  0%   { transform: translateY(0) scale(0.9); opacity: 0; }
+  10%  { transform: translateY(-6px) scale(1.1); opacity: 1; }
+  80%  { transform: translateY(-44px) scale(1); opacity: 1; }
+  100% { transform: translateY(-60px) scale(0.95); opacity: 0; }
+}
+
+@keyframes crash-milestone-ping {
+  0%   { transform: scale(0.6); opacity: 0.9; }
+  100% { transform: scale(2.2); opacity: 0; }
+}
+
+@keyframes crash-confetti-fall {
+  to { transform: translate3d(var(--cx, 0), var(--cy, 200px), 0) rotate(var(--cr, 720deg)); opacity: 0; }
+}
+.animate-confetti-fall {
+  animation-name: crash-confetti-fall;
+  animation-fill-mode: forwards;
+}
+
+/* Lava cell idle shimmer — sweeps a soft white highlight diagonally across a
+ * closed case during betting. Each cell uses a random animation-delay so the
+ * shimmer ripples around the board at different times. */
+@keyframes lava-cell-shimmer {
+  0%   { transform: translateX(-120%) skewX(-18deg); opacity: 0; }
+  35%  { opacity: 0.85; }
+  100% { transform: translateX(220%) skewX(-18deg); opacity: 0; }
+}
+.animate-lava-cell-shimmer {
+  animation: lava-cell-shimmer 2.6s ease-in-out infinite;
+}
+
+@keyframes crash-shimmer {
+  0%   { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+/* === Crash toast variants — global Toaster'ın !important override'ı için === */
+/* Sonner her toast'a .crash-toast class verirse, biz aksan rengi koyabilelim */
+.crash-toast {
+  font-weight: 600 !important;
+  font-size: 13px !important;
+  letter-spacing: 0.01em !important;
+  border-left-width: 3px !important;
+}
+.crash-toast-win {
+  background: var(--color-win-soft) !important;
+  border-left-color: var(--color-win) !important;
+  color: var(--color-label-primary) !important;
+}
+.crash-toast-win [data-title] { color: var(--color-win) !important; }
+
+.crash-toast-loss {
+  background: var(--color-loss-soft) !important;
+  border-left-color: var(--color-loss) !important;
+  color: var(--color-label-primary) !important;
+}
+.crash-toast-loss [data-title] { color: var(--color-loss) !important; }
+
+.crash-toast-info {
+  background: var(--color-info-soft) !important;
+  border-left-color: var(--color-info) !important;
+  color: var(--color-label-primary) !important;
+}
+.crash-toast-info [data-title] { color: var(--color-info) !important; }
+
+.crash-toast-warn {
+  background: var(--color-warning-soft) !important;
+  border-left-color: var(--color-warning) !important;
+  color: var(--color-label-primary) !important;
+}
+.crash-toast-warn [data-title] { color: var(--color-warning) !important; }
+
+/* ===== Lava (game) ===== */
+@keyframes lava-flicker {
+  0%, 100% { opacity: 0.55; transform: translateY(0) scale(1); }
+  50%      { opacity: 0.95; transform: translateY(-2px) scale(1.04); }
+}
+.animate-lava-flicker {
+  animation: lava-flicker 1.2s ease-in-out infinite;
+}
+
+@keyframes lava-pulse {
+  0%, 100% { transform: scale(1); }
+  50%      { transform: scale(1.15); }
+}
+.animate-lava-pulse {
+  animation: lava-pulse 0.9s ease-in-out infinite;
+}
+
+@keyframes lava-erupt {
+  0%   { transform: scale(0.6); opacity: 0; }
+  40%  { transform: scale(1.15); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+.animate-lava-erupt {
+  animation: lava-erupt 0.45s ease-out both;
+}
+
+@keyframes lava-shake {
+  10%, 90% { transform: translate3d(-1px, 0, 0); }
+  20%, 80% { transform: translate3d(2px, 0, 0); }
+  30%, 50%, 70% { transform: translate3d(-4px, 0, 0); }
+  40%, 60% { transform: translate3d(4px, 0, 0); }
+}
+.animate-lava-shake {
+  animation: lava-shake 0.5s cubic-bezier(.36,.07,.19,.97) both;
+}
+
+/* Safe cell — case lid pops up and reveals "Güvenli" label. */
+@keyframes lava-case-open {
+  0%   { transform: translateY(0) scale(1); }
+  30%  { transform: translateY(-10px) scale(1.02); }
+  60%  { transform: translateY(-8px) scale(1.04); }
+  100% { transform: translateY(-6px) scale(1.03); }
+}
+.animate-lava-case-open {
+  animation: lava-case-open 0.7s cubic-bezier(.22,1.2,.36,1) both;
+}
+
+/* Glow + sparkle ring on a safe-revealed case. */
+@keyframes lava-safe-glow {
+  0%   { box-shadow: 0 0 0 0 rgba(34, 160, 107, 0.6); }
+  60%  { box-shadow: 0 0 0 16px rgba(34, 160, 107, 0); }
+  100% { box-shadow: 0 0 0 16px rgba(34, 160, 107, 0); }
+}
+.animate-lava-safe-glow {
+  animation: lava-safe-glow 0.9s ease-out 1;
+}
+
+/* Lava cell — molten lava rises up from the bottom of the cell. */
+@keyframes lava-rise {
+  0%   { transform: translateY(100%); }
+  60%  { transform: translateY(0%); }
+  100% { transform: translateY(0%); }
+}
+.animate-lava-rise {
+  animation: lava-rise 0.5s cubic-bezier(.36,.07,.19,.97) both;
+}
+
+/* Avatar caught in lava — burns and falls. */
+@keyframes lava-avatar-burn {
+  0%   { transform: translateY(0) scale(1); opacity: 1; filter: brightness(1); }
+  30%  { transform: translateY(20%) scale(0.95); opacity: 0.9; filter: brightness(1.4) saturate(1.5) hue-rotate(-10deg); }
+  60%  { transform: translateY(60%) scale(0.7); opacity: 0.6; filter: brightness(0.7) saturate(0.5) sepia(0.5); }
+  100% { transform: translateY(100%) scale(0.4); opacity: 0; filter: brightness(0.3) sepia(1); }
+}
+.animate-lava-avatar-burn {
+  animation: lava-avatar-burn 1.2s cubic-bezier(.55,.06,.68,.19) both;
+}
+
+/* Embers rising from a lava cell. */
+@keyframes lava-ember {
+  0%   { transform: translate3d(var(--ex, 0), 0, 0) scale(1); opacity: 0; }
+  20%  { opacity: 0.9; }
+  100% { transform: translate3d(var(--ex, 0), -80px, 0) scale(0.3); opacity: 0; }
+}
+.animate-lava-ember {
+  animation: lava-ember 1.5s ease-out infinite;
+}
+
+/* Flame tongue licking upward — irregular vertical scale + horizontal sway. */
+@keyframes lava-flame-tongue {
+  0%, 100% {
+    transform: translateY(0) scaleY(1) scaleX(1);
+    filter: brightness(1);
+  }
+  20% {
+    transform: translateY(-2px) scaleY(1.18) scaleX(0.9);
+    filter: brightness(1.25);
+  }
+  45% {
+    transform: translateY(-3px) scaleY(1.05) scaleX(1.08);
+    filter: brightness(1.05);
+  }
+  70% {
+    transform: translateY(-1px) scaleY(1.22) scaleX(0.95);
+    filter: brightness(1.3);
+  }
+}
+.animate-lava-flame-tongue {
+  animation: lava-flame-tongue 0.55s ease-in-out infinite;
+  transform-origin: 50% 100%;
+}
+
+/* Initial pop-up when flame first appears on reveal. */
+@keyframes lava-flame-ignite {
+  0%   { transform: translateY(100%) scaleY(0.3); opacity: 0; }
+  40%  { transform: translateY(20%) scaleY(1.15); opacity: 0.95; }
+  100% { transform: translateY(0%) scaleY(1); opacity: 1; }
+}
+.animate-lava-flame-ignite {
+  animation: lava-flame-ignite 0.45s cubic-bezier(.22,1.2,.36,1) both;
 }

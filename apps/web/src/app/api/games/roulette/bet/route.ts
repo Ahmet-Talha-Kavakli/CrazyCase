@@ -1,50 +1,78 @@
 import { NextResponse } from 'next/server';
-import type { RouletteColor } from '@crazycase/game-roulette';
+import { z } from 'zod';
 import { ensureRoomRunning, placeBet, snapshot } from '@/lib/roulette-room';
+import { getOrCreateCurrentUser } from '@/lib/auth/current-user';
 
 export const dynamic = 'force-dynamic';
 
-interface Body {
-  playerId?: unknown;
-  username?: unknown;
-  color?: unknown;
-  amountCC?: unknown;
-}
-
-function parseColor(value: unknown): RouletteColor | null {
-  if (value === 'red' || value === 'black' || value === 'green') return value;
-  return null;
-}
+const BodySchema = z
+  .object({
+    color: z.enum(['red', 'black', 'green']),
+    mode: z.enum(['cc', 'skin']),
+    betCC: z.string().optional(),
+    sourceInventoryId: z.string().min(1).max(120).optional(),
+    // Dev/guest mode
+    clientPlayerId: z.string().min(1).max(64).optional(),
+    clientUsername: z.string().min(1).max(40).optional(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.mode === 'cc') {
+      if (!data.betCC) {
+        ctx.addIssue({ code: 'custom', message: 'betCC is required for cc mode', path: ['betCC'] });
+      } else {
+        try { BigInt(data.betCC); } catch {
+          ctx.addIssue({ code: 'custom', message: 'betCC must be a valid bigint string', path: ['betCC'] });
+        }
+      }
+    } else if (!data.sourceInventoryId) {
+      ctx.addIssue({ code: 'custom', message: 'sourceInventoryId is required for skin mode', path: ['sourceInventoryId'] });
+    }
+  });
 
 export async function POST(request: Request) {
-  await ensureRoomRunning();
-  const body = (await request.json().catch(() => ({}))) as Body;
+  const raw = await request.json().catch(() => ({}));
+  const parsed = BodySchema.safeParse(raw);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: parsed.error.issues[0]?.message ?? 'Invalid body' },
+      { status: 400 },
+    );
+  }
+  const { color, mode, betCC: betCCStr, sourceInventoryId, clientPlayerId, clientUsername } = parsed.data;
 
-  if (typeof body.playerId !== 'string' || typeof body.username !== 'string') {
-    return NextResponse.json({ error: 'playerId and username required' }, { status: 400 });
-  }
-  const color = parseColor(body.color);
-  if (color === null) {
-    return NextResponse.json({ error: 'color must be red, black or green' }, { status: 400 });
-  }
-  if (typeof body.amountCC !== 'string' && typeof body.amountCC !== 'number') {
-    return NextResponse.json({ error: 'amountCC required' }, { status: 400 });
-  }
-  let amountCC: bigint;
+  let userId: string;
+  let username: string;
+  let isGuest = false;
   try {
-    amountCC = BigInt(body.amountCC);
+    const user = await getOrCreateCurrentUser();
+    userId = user.id;
+    username = user.username;
   } catch {
-    return NextResponse.json({ error: 'amountCC invalid' }, { status: 400 });
+    if (!clientPlayerId || !clientUsername) {
+      return NextResponse.json(
+        { error: 'Unauthorized: Clerk session yok ve clientPlayerId/clientUsername verilmedi' },
+        { status: 401 },
+      );
+    }
+    userId = clientPlayerId;
+    username = clientUsername;
+    isGuest = true;
+  }
+
+  let betCC: bigint;
+  try {
+    betCC = mode === 'cc' ? BigInt(betCCStr as string) : 0n;
+  } catch {
+    return NextResponse.json({ error: 'betCC invalid' }, { status: 400 });
   }
 
   try {
-    const result = placeBet({
-      playerId: body.playerId,
-      username: body.username,
-      color,
-      amountCC,
+    await ensureRoomRunning();
+    const result = await placeBet({
+      userId, username, isGuest,
+      color, mode, betCC, sourceInventoryId,
     });
-    return NextResponse.json({ ...result, state: snapshot() });
+    return NextResponse.json({ ok: true, roundId: result.roundId, state: snapshot() });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : 'Unknown error' },
